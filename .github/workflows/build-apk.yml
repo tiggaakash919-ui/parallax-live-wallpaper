@@ -40,10 +40,22 @@ jobs:
         with:
           packages: ''
 
-      - name: Install Android SDK Platform 35 and Build Tools 35.0.0
+      - name: Install and pin Android SDK Platform 35 and Build Tools 35.0.0
         run: |
           set -euo pipefail
+          ORIG_SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Android/Sdk}}"
           sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+          # Create a pinned SDK view so unmodified build.sh selects exact API 35 + build-tools 35.0.0
+          # instead of newer beta/preview SDKs preinstalled on the GitHub runner.
+          PINNED_SDK="$RUNNER_TEMP/pinned-android-sdk"
+          rm -rf "$PINNED_SDK"
+          mkdir -p "$PINNED_SDK/build-tools" "$PINNED_SDK/platforms"
+          ln -s "$ORIG_SDK/build-tools/35.0.0" "$PINNED_SDK/build-tools/35.0.0"
+          ln -s "$ORIG_SDK/platforms/android-35" "$PINNED_SDK/platforms/android-35"
+
+          echo "ANDROID_SDK_ROOT=$PINNED_SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$PINNED_SDK" >> "$GITHUB_ENV"
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
@@ -61,13 +73,12 @@ jobs:
         run: |
           set -euo pipefail
           SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Android/Sdk}}"
-          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-unset}"
-          echo "ANDROID_HOME=${ANDROID_HOME:-unset}"
-          echo "Resolved SDK=${SDK}"
-          echo "--- All installed build-tools ---"
-          ls -d "$SDK"/build-tools/*
-          echo "--- All installed platforms ---"
-          ls -d "$SDK"/platforms/android-*
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "--- Pinned build-tools ---"
+          ls -ld "$SDK"/build-tools/*
+          echo "--- Pinned platforms ---"
+          ls -ld "$SDK"/platforms/android-*
           BT="$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)"
           ANDROID_JAR="$(ls -d "$SDK"/platforms/android-* | sort -V | tail -1)/android.jar"
           echo "--- Selected by build.sh logic ---"
@@ -116,12 +127,14 @@ jobs:
 
           echo "--- Badging ---"
           "$BT/aapt2" dump badging "$APK" | tee out/apk-badging-full.txt
-          grep -E "^(package:|sdkVersion:|targetSdkVersion:|uses-permission:|uses-permission-sdk-23:|uses-feature:)" out/apk-badging-full.txt | tee out/apk-badging.txt
+          grep -E "^(package:|minSdkVersion:|sdkVersion:|targetSdkVersion:|uses-permission:|uses-permission-sdk-23:| *uses-feature:)" out/apk-badging-full.txt | tee out/apk-badging.txt
 
           echo "--- Strict assertions ---"
           grep -q "package: name='dev.parallaxlive'" out/apk-badging-full.txt
-          grep -q "sdkVersion:'29'" out/apk-badging-full.txt
+          grep -q "compileSdkVersion='35'" out/apk-badging-full.txt
+          grep -qE "(minSdkVersion|sdkVersion):'29'" out/apk-badging-full.txt
           grep -q "targetSdkVersion:'35'" out/apk-badging-full.txt
+          echo "STRICT_ASSERTIONS: PASSED"
 
           echo "--- Permissions audit ---"
           "$BT/aapt2" dump permissions "$APK" | tee out/apk-permissions.txt
