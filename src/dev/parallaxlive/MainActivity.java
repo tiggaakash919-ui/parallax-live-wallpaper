@@ -7,6 +7,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -31,6 +32,7 @@ import android.widget.Button;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -61,12 +63,16 @@ import java.util.zip.ZipInputStream;
  */
 public class MainActivity extends Activity {
     private static final int REQ_PICK_BUNDLE = 1001;
-    private static final String PREFS_NAME = "live_prefs";
-    private static final String PREF_HOME_SCENE = "home_scene";
-    private static final String PREF_LOCK_SCENE = "lock_scene";
-    private static final String PREF_RELIEF = "relief_enabled";
-    private static final String PREF_MOTES = "motes_enabled";
-    private static final String PREF_SCENES_REV = "scenes_rev";
+    private static final String PREFS_NAME = LiveService.PREFS_NAME;
+    private static final String PREF_HOME_SCENE = LiveService.PREF_HOME_SCENE;
+    private static final String PREF_LOCK_SCENE = LiveService.PREF_LOCK_SCENE;
+    private static final String PREF_RELIEF = LiveService.PREF_RELIEF;
+    private static final String PREF_MOTES = LiveService.PREF_MOTES;
+    private static final String PREF_SCENES_REV = LiveService.PREF_SCENES_REV;
+    private static final String PREF_SENSITIVITY = LiveService.PREF_SENSITIVITY;
+    private static final String PREF_SMOOTHING = LiveService.PREF_SMOOTHING;
+    private static final String PREF_MOTION_RANGE = LiveService.PREF_MOTION_RANGE;
+    private static final String PREF_REDUCED_MOTION = LiveService.PREF_REDUCED_MOTION;
     private static final String TAG = "ParallaxLive";
     private static final String IMPORT_TMP_PREFIX = ".import-";
     private static final long MAX_IMPORT_BYTES = 256L * 1024 * 1024;
@@ -77,6 +83,13 @@ public class MainActivity extends Activity {
     private LinearLayout scenesContainer;
     private Button btnSetService;
     private TextView serviceHint;
+    private Switch swReducedMotion;
+    private SeekBar sbSensitivity;
+    private SeekBar sbSmoothing;
+    private SeekBar sbMotionRange;
+    private TextView valSensitivity;
+    private TextView valSmoothing;
+    private TextView valMotionRange;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final Handler handler = new Handler(Looper.getMainLooper());
 
@@ -296,6 +309,83 @@ public class MainActivity extends Activity {
         );
         settingsCard.addView(rowMotes);
 
+        settingsCard.addView(makeDivider());
+
+        TextView motionTitle = new TextView(this);
+        motionTitle.setText("MOTION & GYRO CONTROLS");
+        motionTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        motionTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        motionTitle.setTextColor(Color.parseColor("#71717a"));
+        motionTitle.setPadding(0, dp(2), 0, dp(10));
+        settingsCard.addView(motionTitle);
+
+        LinearLayout rowReduced = createSwitchRow(
+                "Reduced Motion",
+                "Gentler parallax, no idle drift, 30 fps cap",
+                prefs.getBoolean(PREF_REDUCED_MOTION, false),
+                (buttonView, isChecked) -> {
+                    prefs.edit().putBoolean(PREF_REDUCED_MOTION, isChecked).apply();
+                    updateMotionControlsState(isChecked);
+                }
+        );
+        swReducedMotion = (Switch) rowReduced.getChildAt(1);
+        settingsCard.addView(rowReduced);
+
+        settingsCard.addView(makeDivider());
+
+        int initSens = prefs.getInt(PREF_SENSITIVITY, LiveService.DEFAULT_SENSITIVITY);
+        valSensitivity = makeValueLabel(formatSensitivity(initSens));
+        sbSensitivity = makeSeekBar(initSens, (progress, fromUser) -> {
+            valSensitivity.setText(formatSensitivity(progress));
+            if (fromUser) prefs.edit().putInt(PREF_SENSITIVITY, progress).apply();
+        });
+        settingsCard.addView(createSeekRow(
+                "Tilt Sensitivity",
+                "Lower values require more tilt angle; higher feels livelier",
+                valSensitivity,
+                sbSensitivity
+        ));
+
+        int initSmooth = prefs.getInt(PREF_SMOOTHING, LiveService.DEFAULT_SMOOTHING);
+        valSmoothing = makeValueLabel(formatSmoothing(initSmooth));
+        sbSmoothing = makeSeekBar(initSmooth, (progress, fromUser) -> {
+            valSmoothing.setText(formatSmoothing(progress));
+            if (fromUser) prefs.edit().putInt(PREF_SMOOTHING, progress).apply();
+        });
+        settingsCard.addView(createSeekRow(
+                "Motion Smoothing",
+                "Lower = faster response; higher = softer cinematic damping",
+                valSmoothing,
+                sbSmoothing
+        ));
+
+        int initRange = prefs.getInt(PREF_MOTION_RANGE, LiveService.DEFAULT_MOTION_RANGE);
+        valMotionRange = makeValueLabel(initRange + "%");
+        sbMotionRange = makeSeekBar(initRange, (progress, fromUser) -> {
+            if (fromUser) prefs.edit().putInt(PREF_MOTION_RANGE, progress).apply();
+            updateMotionControlsState(prefs.getBoolean(PREF_REDUCED_MOTION, false));
+        });
+        settingsCard.addView(createSeekRow(
+                "Motion Range",
+                "Parallax travel distance (zoom margin adjusts safely)",
+                valMotionRange,
+                sbMotionRange
+        ));
+
+        updateMotionControlsState(prefs.getBoolean(PREF_REDUCED_MOTION, false));
+
+        Button btnResetMotion = new Button(this);
+        btnResetMotion.setText("Reset Motion Defaults");
+        btnResetMotion.setTextColor(Color.parseColor("#d4d4d8"));
+        btnResetMotion.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        btnResetMotion.setAllCaps(false);
+        btnResetMotion.setBackground(makeCardBg(Color.parseColor("#27272a"), Color.parseColor("#3f3f46"), 10));
+        LinearLayout.LayoutParams pReset = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38));
+        pReset.setMargins(0, dp(6), 0, 0);
+        btnResetMotion.setLayoutParams(pReset);
+        btnResetMotion.setOnClickListener(v -> resetMotionDefaults());
+        settingsCard.addView(btnResetMotion);
+
         root.addView(settingsCard);
 
         TextView sectionTitle = new TextView(this);
@@ -343,6 +433,123 @@ public class MainActivity extends Activity {
         row.addView(sw);
 
         return row;
+    }
+
+    private View makeDivider() {
+        View divider = new View(this);
+        divider.setBackgroundColor(Color.parseColor("#27272a"));
+        LinearLayout.LayoutParams pDiv = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+        pDiv.setMargins(0, dp(10), 0, dp(10));
+        divider.setLayoutParams(pDiv);
+        return divider;
+    }
+
+    private TextView makeValueLabel(String text) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setTextColor(Color.parseColor("#818cf8"));
+        return tv;
+    }
+
+    private interface SeekCallback {
+        void onChanged(int progress, boolean fromUser);
+    }
+
+    private SeekBar makeSeekBar(int initial, SeekCallback listener) {
+        SeekBar sb = new SeekBar(this);
+        sb.setMax(100);
+        sb.setProgress(Math.max(0, Math.min(100, initial)));
+        ColorStateList accent = ColorStateList.valueOf(Color.parseColor("#6366f1"));
+        sb.setProgressTintList(accent);
+        sb.setThumbTintList(accent);
+        sb.setProgressBackgroundTintList(ColorStateList.valueOf(Color.parseColor("#3f3f46")));
+        sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                listener.onChanged(progress, fromUser);
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) {}
+
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) {}
+        });
+        return sb;
+    }
+
+    private LinearLayout createSeekRow(String title, String desc, TextView valueLabel, SeekBar seekBar) {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(0, dp(2), 0, dp(10));
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView txtTitle = new TextView(this);
+        txtTitle.setText(title);
+        txtTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        txtTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        txtTitle.setTextColor(Color.WHITE);
+        txtTitle.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        header.addView(txtTitle);
+
+        header.addView(valueLabel);
+        col.addView(header);
+
+        TextView txtDesc = new TextView(this);
+        txtDesc.setText(desc);
+        txtDesc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        txtDesc.setTextColor(Color.parseColor("#a1a1aa"));
+        txtDesc.setPadding(0, dp(1), 0, dp(4));
+        col.addView(txtDesc);
+
+        LinearLayout.LayoutParams pSb = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        seekBar.setLayoutParams(pSb);
+        col.addView(seekBar);
+
+        return col;
+    }
+
+    private String formatSensitivity(int progress) {
+        int deg = Math.round(35f - (progress / 100f) * 25f);
+        return progress + "% (~" + deg + "°)";
+    }
+
+    private String formatSmoothing(int progress) {
+        int ms = Math.round((0.04f + (progress / 100f) * 0.20f) * 1000f);
+        return progress + "% (" + ms + "ms)";
+    }
+
+    private void updateMotionControlsState(boolean reduced) {
+        float alpha = reduced ? 0.55f : 1f;
+        if (sbMotionRange != null) {
+            sbMotionRange.setAlpha(alpha);
+        }
+        if (valMotionRange != null) {
+            int p = sbMotionRange != null ? sbMotionRange.getProgress() : prefs.getInt(PREF_MOTION_RANGE, LiveService.DEFAULT_MOTION_RANGE);
+            valMotionRange.setText(reduced ? p + "% (reduced)" : p + "%");
+        }
+    }
+
+    private void resetMotionDefaults() {
+        prefs.edit()
+                .putInt(PREF_SENSITIVITY, LiveService.DEFAULT_SENSITIVITY)
+                .putInt(PREF_SMOOTHING, LiveService.DEFAULT_SMOOTHING)
+                .putInt(PREF_MOTION_RANGE, LiveService.DEFAULT_MOTION_RANGE)
+                .putBoolean(PREF_REDUCED_MOTION, false)
+                .apply();
+        if (swReducedMotion != null) swReducedMotion.setChecked(false);
+        if (sbSensitivity != null) sbSensitivity.setProgress(LiveService.DEFAULT_SENSITIVITY);
+        if (sbSmoothing != null) sbSmoothing.setProgress(LiveService.DEFAULT_SMOOTHING);
+        if (sbMotionRange != null) sbMotionRange.setProgress(LiveService.DEFAULT_MOTION_RANGE);
+        if (valSensitivity != null) valSensitivity.setText(formatSensitivity(LiveService.DEFAULT_SENSITIVITY));
+        if (valSmoothing != null) valSmoothing.setText(formatSmoothing(LiveService.DEFAULT_SMOOTHING));
+        updateMotionControlsState(false);
+        Toast.makeText(this, "Motion defaults restored", Toast.LENGTH_SHORT).show();
     }
 
     private void launchFilePicker() {
