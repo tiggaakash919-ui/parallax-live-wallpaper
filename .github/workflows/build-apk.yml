@@ -1,0 +1,151 @@
+name: Build Parallax Live APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - '.github/workflows/build-apk.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.repository == 'tiggaakash919-ui/parallax-live-wallpaper'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify baseline commit and repository
+        run: |
+          set -euo pipefail
+          echo "Repository: ${{ github.repository }}"
+          echo "Commit SHA: $(git rev-parse HEAD)"
+          echo "Branch: ${{ github.ref_name }}"
+          echo "Runner OS:"
+          lsb_release -a 2>/dev/null || cat /etc/os-release
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Android SDK (API 35 + Build Tools 35.0.0)
+        uses: android-actions/setup-android@v4
+        with:
+          packages: |
+            platforms;android-35
+            build-tools;35.0.0
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Pillow and verify WebP support
+        run: |
+          set -euo pipefail
+          python3 -m pip install --upgrade pip
+          python3 -m pip install "pillow>=9.1.0"
+          python3 -c "import PIL, PIL.features; print('Pillow version:', PIL.__version__); assert PIL.features.check('webp'), 'Pillow WebP support missing'; print('WebP support: OK')"
+
+      - name: Log resolved build environment and exact SDK selection
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Android/Sdk}}"
+          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-unset}"
+          echo "ANDROID_HOME=${ANDROID_HOME:-unset}"
+          echo "Resolved SDK=${SDK}"
+          echo "--- All installed build-tools ---"
+          ls -d "$SDK"/build-tools/*
+          echo "--- All installed platforms ---"
+          ls -d "$SDK"/platforms/android-*
+          BT="$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)"
+          ANDROID_JAR="$(ls -d "$SDK"/platforms/android-* | sort -V | tail -1)/android.jar"
+          echo "--- Selected by build.sh logic ---"
+          echo "BT=$BT"
+          echo "ANDROID_JAR=$ANDROID_JAR"
+          test -f "$ANDROID_JAR"
+          echo "--- Tool versions ---"
+          java -version
+          javac -version
+          python3 --version
+          "$BT/aapt2" version
+          "$BT/d8" --version
+          "$BT/apksigner" --version
+          keytool -help >/dev/null 2>&1 && echo "keytool: OK"
+          realpath --version | head -n 1
+
+      - name: Record pre-build source checksums
+        run: |
+          set -euo pipefail
+          find AndroidManifest.xml build.sh src tools res -type f | sort | xargs sha256sum > "$RUNNER_TEMP/pre-build.sha256"
+          cat "$RUNNER_TEMP/pre-build.sha256"
+
+      - name: Build APK with original build.sh
+        run: |
+          set -euo pipefail
+          chmod +x build.sh
+          ./build.sh
+
+      - name: Validate APK output and permissions
+        run: |
+          set -euo pipefail
+          APK="out/parallax-live.apk"
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Android/Sdk}}"
+          BT="$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)"
+
+          echo "--- APK existence & size ---"
+          test -s "$APK"
+          ls -lh "$APK"
+          stat -c "exact_bytes=%s" "$APK"
+
+          echo "--- SHA-256 ---"
+          sha256sum "$APK" | tee out/parallax-live.apk.sha256
+
+          echo "--- Signature verification ---"
+          "$BT/apksigner" verify --verbose --print-certs "$APK" | tee out/apk-signature.txt
+
+          echo "--- Badging ---"
+          "$BT/aapt2" dump badging "$APK" | tee out/apk-badging-full.txt
+          grep -E "^(package:|sdkVersion:|targetSdkVersion:|uses-permission:|uses-permission-sdk-23:|uses-feature:)" out/apk-badging-full.txt | tee out/apk-badging.txt
+
+          echo "--- Strict assertions ---"
+          grep -q "package: name='dev.parallaxlive'" out/apk-badging-full.txt
+          grep -q "sdkVersion:'29'" out/apk-badging-full.txt
+          grep -q "targetSdkVersion:'35'" out/apk-badging-full.txt
+
+          echo "--- Permissions audit ---"
+          "$BT/aapt2" dump permissions "$APK" | tee out/apk-permissions.txt
+          if grep -E "^uses-permission" out/apk-permissions.txt; then
+            echo "ERROR: Unexpected uses-permission found!" >&2
+            exit 1
+          fi
+          echo "PERMISSIONS_AUDIT: ZERO uses-permission entries"
+
+          echo "--- APK contents summary ---"
+          unzip -l "$APK" | tee out/apk-contents.txt
+
+          echo "--- Post-build working tree diff ---"
+          find AndroidManifest.xml build.sh src tools res -type f | sort | xargs sha256sum > "$RUNNER_TEMP/post-build.sha256"
+          diff -u "$RUNNER_TEMP/pre-build.sha256" "$RUNNER_TEMP/post-build.sha256" || true
+          git status --short
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: parallax-live-apk
+          path: |
+            out/parallax-live.apk
+            out/parallax-live.apk.sha256
+            out/apk-signature.txt
+            out/apk-badging.txt
+            out/apk-permissions.txt
+            out/apk-contents.txt
+          if-no-files-found: error
+          retention-days: 14
