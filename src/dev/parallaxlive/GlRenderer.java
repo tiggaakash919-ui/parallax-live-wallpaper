@@ -69,6 +69,7 @@ final class GlRenderer implements SceneRenderer {
 
     private int layerProgram;
     private int moteProgram;
+    private int sigilProgram;
     private int meshVao;
     private int shardVao;
     private int moteVao;
@@ -78,10 +79,12 @@ final class GlRenderer implements SceneRenderer {
     private int blackTexture;
 
     private int uViewProj, uHalf, uOffset, uZ, uRelief, uDistance, uTime, uSway, uHasSwing, uSpin, uUvRect;
-    private int uDepthTexel, uTexel, uResolution, uLight, uLightStrength, uRimColor, uRimStrength;
+    private int uDepthTexel, uTexel, uResolution, uLight, uLightStrength, uRimColor, uRimColorLeft, uRimSplit, uRimStrength;
+    private int uFilmic, uGlint, uTilt;
     private int uEmissiveStrength, uPulse, uMidFlow, uMidPulse, uFragTime;
     private int uFogColor, uFog, uVignette, uBlur, uShadow, uReceiverHalf;
     private int uMoteViewProj, uMoteTint;
+    private int uSigilViewProj, uSigilCenter, uSigilRadius, uSigilZ, uSigilDist, uSigilTime, uSigilStrength, uSigilA, uSigilB;
 
     @Override
     public String name() {
@@ -110,6 +113,7 @@ final class GlRenderer implements SceneRenderer {
 
         layerProgram = program(Shaders.LAYER_VERTEX, Shaders.LAYER_FRAGMENT);
         moteProgram = program(Shaders.MOTE_VERTEX, Shaders.MOTE_FRAGMENT);
+        sigilProgram = program(Shaders.SIGIL_VERTEX, Shaders.SIGIL_FRAGMENT);
         uViewProj = location("u_viewProj");
         uHalf = location("u_half");
         uOffset = location("u_offset");
@@ -127,7 +131,12 @@ final class GlRenderer implements SceneRenderer {
         uLight = location("u_light");
         uLightStrength = location("u_lightStrength");
         uRimColor = location("u_rimColor");
+        uRimColorLeft = location("u_rimColorLeft");
+        uRimSplit = location("u_rimSplit");
         uRimStrength = location("u_rimStrength");
+        uFilmic = location("u_filmic");
+        uGlint = location("u_glint");
+        uTilt = location("u_tilt");
         uEmissiveStrength = location("u_emissiveStrength");
         uPulse = location("u_pulse");
         uMidFlow = location("u_midFlow");
@@ -141,6 +150,15 @@ final class GlRenderer implements SceneRenderer {
         uReceiverHalf = location("u_receiverHalf");
         uMoteViewProj = GLES30.glGetUniformLocation(moteProgram, "u_viewProj");
         uMoteTint = GLES30.glGetUniformLocation(moteProgram, "u_tint");
+        uSigilViewProj = GLES30.glGetUniformLocation(sigilProgram, "u_viewProj");
+        uSigilCenter = GLES30.glGetUniformLocation(sigilProgram, "u_center");
+        uSigilRadius = GLES30.glGetUniformLocation(sigilProgram, "u_radius");
+        uSigilZ = GLES30.glGetUniformLocation(sigilProgram, "u_z");
+        uSigilDist = GLES30.glGetUniformLocation(sigilProgram, "u_distance");
+        uSigilTime = GLES30.glGetUniformLocation(sigilProgram, "u_time");
+        uSigilStrength = GLES30.glGetUniformLocation(sigilProgram, "u_strength");
+        uSigilA = GLES30.glGetUniformLocation(sigilProgram, "u_colorA");
+        uSigilB = GLES30.glGetUniformLocation(sigilProgram, "u_colorB");
         GLES30.glUseProgram(layerProgram);
         GLES30.glUniform1i(location("u_texture"), 0);
         GLES30.glUniform1i(location("u_depth"), 1);
@@ -359,6 +377,11 @@ final class GlRenderer implements SceneRenderer {
 
         drawLayer(s, SceneConfig.BG, f, distance, screenAspect, effects, travel, false);
         if (!hasMid && effects) drawShadow(s, SceneConfig.BG, f, distance, screenAspect, travel);
+        if (c.sigilStrength > 0f && f.cinematic) {
+            GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE);
+            drawSigil(s, f, distance, screenAspect);
+            GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE_MINUS_SRC_ALPHA);
+        }
         if (f.motes) drawMotes(s, 0, f, distance, screenAspect);
         if (hasMid) {
             if (c.midAdditive) GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE);
@@ -429,8 +452,32 @@ final class GlRenderer implements SceneRenderer {
         GLES30.glUniform1f(uMidFlow, 0f);
         GLES30.glUniform1f(uMidPulse, 0f);
         GLES30.glUniform1f(uFragTime, f.t);
+        GLES30.glUniform1f(uFilmic, 0f);
+        GLES30.glUniform1f(uGlint, 0f);
+        GLES30.glUniform1f(uRimSplit, 0f);
+        GLES30.glUniform2f(uTilt, f.px, f.py);
         GLES30.glUniform2f(uTexel, s.texel[layer][0], s.texel[layer][1]);
         GLES30.glUniform2f(uResolution, width, height);
+    }
+
+    private void drawSigil(GpuScene s, FrameState f, float distance, float screenAspect) {
+        SceneConfig c = s.config;
+        GLES30.glUseProgram(sigilProgram);
+        GLES30.glBindVertexArray(shardVao);
+        GLES30.glUniformMatrix4fv(uSigilViewProj, 1, false, viewProjection, 0);
+        float cx = (c.sigilCenterX - 0.5f) * 2f * screenAspect;
+        float cy = (0.5f - c.sigilCenterY) * 2f;
+        float radius = Math.min(screenAspect, 1f) * 1.18f;
+        float sigTime = (f.reducedMotion || f.lowPower) ? 0f : f.t;
+        GLES30.glUniform2f(uSigilCenter, cx, cy);
+        GLES30.glUniform1f(uSigilRadius, radius);
+        GLES30.glUniform1f(uSigilZ, c.sigilZ * f.depthScale);
+        GLES30.glUniform1f(uSigilDist, distance);
+        GLES30.glUniform1f(uSigilTime, sigTime);
+        GLES30.glUniform1f(uSigilStrength, c.sigilStrength * (f.lowPower ? 0.65f : 1f));
+        setColor(uSigilA, c.sigilColorA);
+        setColor(uSigilB, c.sigilColorB);
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 6);
     }
 
     private void drawLayer(GpuScene s, int layer, FrameState f, float distance, float screenAspect,
@@ -459,7 +506,11 @@ final class GlRenderer implements SceneRenderer {
         GLES30.glUniform3f(uLight, -0.45f - f.px * 0.5f, 0.6f + f.py * 0.4f, 0.75f);
         GLES30.glUniform1f(uLightStrength, effects && hasDepth && !additive ? c.lightStrength : 0f);
         setColor(uRimColor, c.lightColor);
+        boolean splitRim = c.rimColorLeft != 0;
+        if (splitRim) setColor(uRimColorLeft, c.rimColorLeft);
+        GLES30.glUniform1f(uRimSplit, splitRim ? 1f : 0f);
         GLES30.glUniform1f(uRimStrength, effects && layer == SceneConfig.FG ? c.rimStrength : 0f);
+        GLES30.glUniform1f(uFilmic, f.cinematic && !additive ? c.filmic : 0f);
         float pulse = f.reducedMotion ? 0.8f : (0.78f + 0.22f * (float) Math.sin(f.t * c.pulseSpeed * 2.0));
         GLES30.glUniform1f(uEmissiveStrength, effects && layer == SceneConfig.FG && s.emissive != 0 ? c.emissive : 0f);
         GLES30.glUniform1f(uPulse, pulse);
@@ -491,6 +542,8 @@ final class GlRenderer implements SceneRenderer {
         GLES30.glUniform1f(uFog, 0f);
         GLES30.glUniform1f(uVignette, 0f);
         GLES30.glUniform1f(uBlur, 0f);
+        GLES30.glUniform1f(uFilmic, f.cinematic ? c.filmic * 0.6f : 0f);
+        GLES30.glUniform1f(uGlint, (f.cinematic && !f.lowPower) ? c.crystalGlint : 0f);
         GLES30.glUniform2f(uReceiverHalf, fullW, fullH);
 
         for (int i = 0; i < c.fxShards.size(); i++) {

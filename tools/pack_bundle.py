@@ -108,9 +108,9 @@ def main() -> None:
     parser.add_argument("--title", default="", help="Display label stored in meta.json")
     parser.add_argument("--style", default="", help="Style tag stored in meta.json")
     parser.add_argument("--tint", default="255,247,232", help="RGB tint for ambient motes (e.g. 186,230,253)")
-    parser.add_argument("--max-side", type=int, default=3200,
-                        help="Downscale so the longest side is at most this many pixels (0 = keep size). "
-                             "Keeps bitmaps under GPU texture limits; the app also subsamples beyond 4096.")
+    parser.add_argument("--max-side", type=int, default=2160,
+                        help="Downscale master artwork (e.g. 2160x3840) so longest side is at most this many pixels (0 = keep size). "
+                             "Default 2160 matches Moto G45 runtime cap cleanly; engine also caps to 4096.")
     parser.add_argument("--out", required=True, type=Path, help="Output .wpbundle path")
     args = parser.parse_args()
 

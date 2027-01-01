@@ -39,7 +39,9 @@ final class MoteField {
             if (x[i] < 0f) x[i] += 1f;
             if (x[i] > 1f) x[i] -= 1f;
             float glow = 0.55f + 0.45f * (float) Math.sin(t * twinkle[i] + phase[i]);
-            alpha[i] = (front[i] ? 0.55f : 0.40f) * glow;
+            // Smooth fade-in at spawn (y~1) and fade-out at top exit (y~0) avoids abrupt popping
+            float edgeFade = Math.max(0f, Math.min(1f, Math.min(y[i] / 0.12f, (1f - y[i]) / 0.12f)));
+            alpha[i] = (front[i] ? 0.55f : 0.40f) * glow * edgeFade;
         }
     }
 }

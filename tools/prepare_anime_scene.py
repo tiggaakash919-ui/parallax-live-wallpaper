@@ -9,13 +9,14 @@ Usage:
   python3 tools/prepare_anime_scene.py SCENES_ANIME_SRC_DIR OUT_ASSETS_ANIME_DIR
 """
 
+import argparse
 import json
 import math
 import sys
 from collections import deque
 from pathlib import Path
 
-from PIL import Image, ImageChops, ImageEnhance, ImageFilter
+from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter
 
 
 def clean_black_to_rgba(img: Image.Image, noise_floor: int = 14, boost: float = 1.0) -> Image.Image:
@@ -171,9 +172,11 @@ def find_enclosed_hole_mask(mask_l: Image.Image, max_hole_frac: float = 0.025) -
     return sealed, holes
 
 
-def build_depth_bg(size: tuple[int, int]) -> Image.Image:
-    """Smooth cosmic bowl: center recedes gently, outer nebula edges curve slightly nearer."""
+def build_depth_bg(bg_img: Image.Image, size: tuple[int, int]) -> Image.Image:
+    """Nebula-aware cosmic depth: combines actual cloud luminance with a smooth receding radial bowl."""
     w, h = size
+    lum = bg_img.convert("L").resize(size, Image.Resampling.BILINEAR).filter(ImageFilter.GaussianBlur(3.0))
+    lpx = lum.load()
     img = Image.new("L", (w, h), 128)
     px = img.load()
     for y in range(h):
@@ -181,8 +184,9 @@ def build_depth_bg(size: tuple[int, int]) -> Image.Image:
         for x in range(w):
             nx = (x / max(1, w - 1)) * 2.0 - 1.0
             r = min(1.0, math.sqrt(nx * nx * 0.85 + ny * ny * 0.65))
-            v = 96 + (r ** 1.4) * 68
-            px[x, y] = max(0, min(255, int(round(v))))
+            bowl = 90 + (r ** 1.35) * 72
+            nebula = (lpx[x, y] / 255.0 - 0.35) * 48.0
+            px[x, y] = max(48, min(210, int(round(bowl + nebula))))
     return img
 
 
@@ -206,38 +210,126 @@ def build_depth_from_luminance(img: Image.Image, size: tuple[int, int], lo: int,
     return out
 
 
-def build_emissive(orig_rgb: Image.Image, mask_l: Image.Image, size: tuple[int, int]) -> Image.Image:
-    """Extract bright glowing eyes, cyan/magenta energy rims, and charged highlights from original."""
-    rgb = orig_rgb.resize(size, Image.Resampling.LANCZOS)
+def build_emissive(fg_rgb: Image.Image, mask_l: Image.Image, size: tuple[int, int]) -> Image.Image:
+    """Tightly isolated emissive map built from patched fg_rgb (no ghost crystals, no skin flash).
+
+    Only includes:
+      - The two glowing crimson iris/eye highlights.
+      - Thin saturated neon cyan/magenta energy edges strictly near the silhouette / sleeve arcs.
+    """
+    rgb = fg_rgb.resize(size, Image.Resampling.LANCZOS)
     mask = mask_l.resize(size, Image.Resampling.BILINEAR)
+    # Build thin inner rim zone (mask minus eroded mask) so hair/face skin never flashes
+    eroded = mask.point(lambda v: 255 if v >= 160 else 0).filter(ImageFilter.MinFilter(13))
+    rim_zone = ImageChops.subtract(mask, eroded).filter(ImageFilter.GaussianBlur(1.5))
+
     w, h = size
     px = rgb.load()
     mpx = mask.load()
+    rpx = rim_zone.load()
     out = Image.new("RGB", (w, h), (0, 0, 0))
     opx = out.load()
+
+    # Tight normalized ellipses for the character's two glowing crimson eyes
+    eye_a = (0.402, 0.296, 0.042, 0.022)  # viewer-left eye (cx, cy, rx, ry)
+    eye_b = (0.492, 0.264, 0.036, 0.020)  # viewer-right eye
+
     for y in range(h):
         ny = y / max(1, h - 1)
         for x in range(w):
-            nx = x / max(1, w - 1)
             m = mpx[x, y] / 255.0
-            if m < 0.1:
+            if m < 0.15:
                 continue
+            nx = x / max(1, w - 1)
             r, g, b = px[x, y]
+
+            # 1. Piercing crimson eye glow (strictly inside eye ellipses where red peaks)
+            in_a = ((nx - eye_a[0]) / eye_a[2]) ** 2 + ((ny - eye_a[1]) / eye_a[3]) ** 2
+            in_b = ((nx - eye_b[0]) / eye_b[2]) ** 2 + ((ny - eye_b[1]) / eye_b[3]) ** 2
+            eye_w = 0.0
+            if in_a < 1.2:
+                eye_w = max(eye_w, max(0.0, 1.0 - in_a / 1.2))
+            if in_b < 1.2:
+                eye_w = max(eye_w, max(0.0, 1.0 - in_b / 1.2))
+
+            if eye_w > 0.0 and r > 155 and (r - g) > 40:
+                gain = min(1.0, ((r - 125) / 130.0) * eye_w * 1.35)
+                opx[x, y] = (int(r * gain), int(g * gain * 0.45), int(b * gain * 0.55))
+                continue
+
+            # 2. Strictly exclude face/neck/hand skin interior from pulsing
+            if 0.18 <= nx <= 0.64 and 0.18 <= ny <= 0.48:
+                continue
+
+            # 3. Thin neon hair-tip rims and strong blue/magenta energy arcs on lower robe
             mx = max(r, g, b)
             mn = min(r, g, b)
             sat = (mx - mn) / max(1.0, float(mx))
-            # Boost glowing eye zone softly where red/crimson/pink luminance peaks
-            eye_zone = 1.0 if (0.30 <= nx <= 0.62 and 0.19 <= ny <= 0.34) else 0.0
-            em_gain = 0.0
-            if mx > 155 and sat > 0.32:
-                em_gain = ((mx - 155) / 100.0) * (0.45 + 0.55 * sat)
-            if eye_zone > 0.0 and r > 175 and (r - g) > 45:
-                em_gain = max(em_gain, min(1.0, (r - 140) / 115.0) * 1.15)
-            # Keep outer spiky hair/energy rim glow tasteful, avoid glowing dark clothing
-            if em_gain > 0.02:
-                f = min(1.0, em_gain * m)
+            rim = rpx[x, y] / 255.0
+            if rim > 0.15 and mx > 165 and sat > 0.42:
+                f = min(0.85, ((mx - 150) / 105.0) * rim * sat)
                 opx[x, y] = (int(r * f), int(g * f), int(b * f))
-    return out.filter(ImageFilter.GaussianBlur(1.5))
+            elif ny > 0.48 and b > 175 and (b - r * 0.45) > 70 and sat > 0.50:
+                # Subtle cyan/electric-blue arc veins on lower robe folds only
+                f = min(0.60, ((b - 160) / 95.0) * sat * 0.65 * m)
+                opx[x, y] = (int(r * f), int(g * f), int(b * f))
+    return out.filter(ImageFilter.GaussianBlur(1.2))
+
+
+def dehalo_edges(fg_rgba: Image.Image) -> Image.Image:
+    """Suppress pale/gray alpha-edge halos around spiky hair and fingers over dark cosmic space."""
+    w, h = fg_rgba.size
+    px = fg_rgba.load()
+    for y in range(h):
+        for x in range(w):
+            r, g, b, a = px[x, y]
+            if 0 < a < 215:
+                # Gently tighten soft fringe transparency & keep edge tint deep and clean
+                t = a / 215.0
+                na = int(max(0, min(255, (t ** 1.15) * 215)))
+                shade = 0.72 + 0.28 * t
+                px[x, y] = (int(r * shade), int(g * shade), int(b * shade), na)
+    return fg_rgba
+
+
+def grade_cosmic_bg(bg_raw: Image.Image) -> Image.Image:
+    """Deepen cosmic void anchor behind the warrior's head/torso for crisp OLED-like contrast."""
+    w, h = bg_raw.size
+    base = ImageEnhance.Contrast(ImageEnhance.Brightness(bg_raw).enhance(0.82)).enhance(1.12)
+    # Build smooth elliptical focus darkening mask at small size for speed
+    sw, sh = 96, max(1, round(96 * h / w))
+    mask = Image.new("L", (sw, sh), 255)
+    mpx = mask.load()
+    for y in range(sh):
+        ny = (y / max(1, sh - 1) - 0.36) / 0.42
+        for x in range(sw):
+            nx = (x / max(1, sw - 1) - 0.50) / 0.48
+            d = nx * nx + ny * ny
+            # Darken center softly to ~72%, keep outer nebula vivid at 100%
+            factor = 0.72 + 0.28 * (1.0 - math.exp(-d * 1.1))
+            mpx[x, y] = max(0, min(255, int(round(factor * 255))))
+    mask = mask.resize((w, h), Image.Resampling.BILINEAR)
+    dark = Image.new("RGB", (w, h), (4, 5, 16))
+    return Image.composite(base, dark, mask)
+
+
+def draw_sigil_preview(bg_rgb: Image.Image) -> Image.Image:
+    """Draw a subtle rotating hex/ring preview onto thumb.png matching the live GLSL arcane sigil."""
+    w, h = bg_rgb.size
+    overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    d = ImageDraw.Draw(overlay)
+    cx, cy = w * 0.50, h * 0.34
+    rad = min(w, h) * 0.44
+    cyan = (72, 232, 255, 85)
+    pink = (255, 58, 152, 72)
+    d.ellipse([cx - rad, cy - rad, cx + rad, cy + rad], outline=cyan, width=2)
+    d.ellipse([cx - rad * 0.90, cy - rad * 0.90, cx + rad * 0.90, cy + rad * 0.90], outline=pink, width=1)
+    for rot_off, col in ((0.0, cyan), (math.pi / 6.0, pink)):
+        pts = [(cx + math.cos(rot_off + i * math.pi / 3.0) * rad * 0.72,
+                cy + math.sin(rot_off + i * math.pi / 3.0) * rad * 0.72) for i in range(6)]
+        d.polygon(pts, outline=col, width=2)
+    overlay = overlay.filter(ImageFilter.GaussianBlur(0.8))
+    return ImageChops.add(bg_rgb, overlay.convert("RGB"))
 
 
 def build_sway(mask_l: Image.Image, size: tuple[int, int]) -> Image.Image:
@@ -275,21 +367,28 @@ def composite_additive(dst_rgb: Image.Image, layer_rgba: Image.Image) -> Image.I
     return ImageChops.add(dst_rgb, rgb)
 
 
-def prepare(src_dir: Path, out_dir: Path) -> None:
+def prepare(src_dir: Path, out_dir: Path, max_side: int = 2160) -> None:
+    """Build assets/anime/ from src_dir. Supports native 2160x3840 master inputs cleanly,
+    downscaling proportionally only when longest side exceeds max_side (Moto G45 optimal cap: 2160).
+    Never upscales smaller sources beyond their true native resolution.
+    """
     out_dir.mkdir(parents=True, exist_ok=True)
 
     orig = Image.open(src_dir / "original.jpg").convert("RGB")
-    w, h = orig.size  # 941x1672 exact uploaded resolution
+    w, h = orig.size
+    if max_side > 0 and max(w, h) > max_side:
+        scale = max_side / float(max(w, h))
+        w, h = max(1, round(w * scale)), max(1, round(h * scale))
+        orig = orig.resize((w, h), Image.Resampling.LANCZOS)
 
-    # 1. Clean cosmic background (deepened slightly so glowing ribbons & character pop)
+    # 1. Clean cosmic background graded for deep void focal contrast
     bg_raw = Image.open(src_dir / "bg_clean.jpg").convert("RGB").resize((w, h), Image.Resampling.LANCZOS)
-    bg = ImageEnhance.Brightness(bg_raw).enhance(0.86)
-    bg = ImageEnhance.Contrast(bg).enhance(1.08)
-    bg.save(out_dir / "bg.jpg", "JPEG", quality=90)
+    bg = grade_cosmic_bg(bg_raw)
+    bg.save(out_dir / "bg.jpg", "JPEG", quality=91)
 
     # 2. Midground energy ribbons (additive-friendly on transparent alpha)
     mid_raw = Image.open(src_dir / "mid_energy.jpg").convert("RGB").resize((w, h), Image.Resampling.LANCZOS)
-    mid = clean_black_to_rgba(mid_raw, noise_floor=16, boost=0.90)
+    mid = clean_black_to_rgba(mid_raw, noise_floor=16, boost=0.92)
     mid.save(out_dir / "mid.webp", "WEBP", quality=90, method=4)
 
     # 3. Foreground character: 100% original uploaded pixels everywhere EXCEPT the exact enclosed
@@ -311,18 +410,19 @@ def prepare(src_dir: Path, out_dir: Path) -> None:
         fg_rgb = Image.composite(robe_clean, orig, patch_mask)
     fg = fg_rgb.convert("RGBA")
     fg.putalpha(fg_mask)
+    fg = dehalo_edges(fg)
     fg.save(out_dir / "fg.webp", "WEBP", quality=92, method=4)
 
-    # 4. Foreground floating crystals & sparks FX overlay (crisp premultiplied glass + per-shard UV boxes)
+    # 4. Foreground floating crystals & sparks FX overlay (curated top 9 hero shards)
     fx_raw = Image.open(src_dir / "fx_crystals.jpg").convert("RGB").resize((w, h), Image.Resampling.LANCZOS)
     fx = clean_black_to_crystal_rgba(fx_raw, noise_floor=16)
     fx.save(out_dir / "fx.webp", "WEBP", quality=90, method=4)
-    fx_shards = extract_fx_shards(fx_raw, noise_floor=24, max_shards=14)
+    fx_shards = extract_fx_shards(fx_raw, noise_floor=24, max_shards=9)
 
     # 5. Depth maps (<= 512 cap, smooth gradients to prevent mesh folding)
     depth_size = (256, max(1, round(256 * h / w)))
     fx_depth_size = (192, max(1, round(192 * h / w)))
-    build_depth_bg(depth_size).save(out_dir / "depth_bg.png", "PNG")
+    build_depth_bg(bg_raw, depth_size).save(out_dir / "depth_bg.png", "PNG")
     build_depth_from_luminance(mid_raw, depth_size, lo=104, hi=190, edge_bias=0.25, blur=4.0).save(
         out_dir / "depth_mid.png", "PNG"
     )
@@ -341,24 +441,25 @@ def prepare(src_dir: Path, out_dir: Path) -> None:
         out_dir / "depth_fx.png", "PNG"
     )
 
-    # 6. Optional emissive glow mask & gentle sway mask
+    # 6. Fixed emissive glow mask built from PATCHED fg_rgb (ZERO ghost crystal, eyes + rims only!)
     em_size = (384, max(1, round(384 * h / w)))
-    build_emissive(orig, fg_mask, em_size).save(out_dir / "emissive.png", "PNG")
+    build_emissive(fg_rgb, fg_mask, em_size).save(out_dir / "emissive.png", "PNG")
     build_sway(fg_mask, depth_size).save(out_dir / "sway.png", "PNG")
 
-    # 7. Composite thumbnail for MainActivity library card
-    thumb = composite_additive(bg, mid).convert("RGBA")
+    # 7. Upgraded 540x960 composite thumbnail including subtle arcane sigil preview
+    thumb_bg = draw_sigil_preview(bg)
+    thumb = composite_additive(thumb_bg, mid).convert("RGBA")
     thumb.alpha_composite(fg)
     thumb.alpha_composite(fx)
     thumb = thumb.convert("RGB")
-    thumb.thumbnail((360, 780), Image.Resampling.LANCZOS)
+    thumb.thumbnail((540, 960), Image.Resampling.LANCZOS)
     thumb.save(out_dir / "thumb.png", "PNG")
 
-    # 8. Scene metadata (version 2 with flowing energy, emissive pulse, and individual crystal shards)
+    # 8. Scene metadata (redesign: split dual-tone rim, filmic shoulder, procedural sigil, crystal glint)
     meta = {
         "version": 2,
         "character": "Crimson Energy Warrior",
-        "style": "Anime Energy 3D",
+        "style": "Astral Rift 3D",
         "width": w,
         "height": h,
         "tint": [72, 224, 255],
@@ -372,32 +473,46 @@ def prepare(src_dir: Path, out_dir: Path) -> None:
             },
             "camera": {"fov": 40, "parallax": 1.08},
             "atmosphere": {
-                "fogColor": [38, 22, 76],
-                "fog": 0.08,
-                "vignette": 0.24,
+                "fogColor": [22, 12, 52],
+                "fog": 0.07,
+                "vignette": 0.28,
             },
             "light": {
-                "strength": 0.22,
+                "strength": 0.20,
                 "rim": 0.34,
-                "color": [96, 224, 255],
+                "color": [88, 228, 255],
+                "rimLeft": [255, 58, 148],
+            },
+            "filmic": 0.55,
+            "crystalGlint": 0.78,
+            "sigil": {
+                "strength": 0.42,
+                "z": -1.18,
+                "cx": 0.50,
+                "cy": 0.34,
+                "colorA": [72, 232, 255],
+                "colorB": [255, 58, 152],
             },
             "shadow": 0.0,
             "midBlend": "additive",
             "midFlow": 0.011,
-            "midPulse": 0.24,
+            "midPulse": 0.22,
             "fxBlend": "normal",
-            "emissive": 0.38,
+            "emissive": 0.48,
             "pulseSpeed": 0.85,
-            "sparkColors": [[165, 110, 255], [72, 224, 255], [255, 108, 208]],
+            "sparkColors": [[165, 110, 255], [72, 224, 255], [255, 92, 196]],
             "fxShards": fx_shards,
         },
     }
     (out_dir / "meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
-    print(f"Prepared Anime Energy scene ({w}x{h}, shards={len(fx_shards)}) in {out_dir}")
+    print(f"Prepared Astral Rift Anime scene ({w}x{h}, shards={len(fx_shards)}, max_side={max_side}) in {out_dir}")
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        print("usage: prepare_anime_scene.py SCENES_ANIME_SRC_DIR OUT_ASSETS_ANIME_DIR", file=sys.stderr)
-        sys.exit(2)
-    prepare(Path(sys.argv[1]), Path(sys.argv[2]))
+    parser = argparse.ArgumentParser(description="Build assets/anime/ from staged source artwork.")
+    parser.add_argument("src_dir", type=Path)
+    parser.add_argument("out_dir", type=Path)
+    parser.add_argument("--max-side", type=int, default=2160,
+                        help="Downscale master artwork above this longest side (0 = keep original; default 2160 for Moto G45).")
+    args = parser.parse_args()
+    prepare(args.src_dir, args.out_dir, max_side=args.max_side)

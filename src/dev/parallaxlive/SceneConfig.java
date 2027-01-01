@@ -46,6 +46,15 @@ final class SceneConfig {
     float lightStrength = 0.22f;
     float rimStrength = 0.20f;
     int lightColor = Color.rgb(190, 220, 255);
+    int rimColorLeft = 0; // optional split dual-tone rim color for left edge (0 = disabled)
+    float filmic = 0f; // optional soft highlight rolloff [0..1]
+    float sigilStrength = 0f; // optional procedural rotating geometric sigil behind warrior
+    float sigilZ = -1.18f;
+    float sigilCenterX = 0.50f;
+    float sigilCenterY = 0.34f;
+    int sigilColorA = Color.rgb(72, 232, 255);
+    int sigilColorB = Color.rgb(255, 58, 152);
+    float crystalGlint = 0f; // optional tilt-reactive prismatic glint on fx shards [0..1]
     float shadow = 0f; // opt-in: a scene whose background is open sky must not receive one
     boolean midAdditive = false;
     boolean fxAdditive = false;
@@ -111,6 +120,18 @@ final class SceneConfig {
                 c.lightStrength = number(light, "strength", c.lightStrength, 0f, 0.6f);
                 c.rimStrength = number(light, "rim", c.rimStrength, 0f, 0.6f);
                 c.lightColor = color(light.optJSONArray("color"), c.lightColor);
+                c.rimColorLeft = color(light.optJSONArray("rimLeft"), c.rimColorLeft);
+            }
+            c.filmic = number(scene, "filmic", c.filmic, 0f, 1f);
+            c.crystalGlint = number(scene, "crystalGlint", c.crystalGlint, 0f, 1f);
+            JSONObject sigil = scene.optJSONObject("sigil");
+            if (sigil != null) {
+                c.sigilStrength = number(sigil, "strength", c.sigilStrength, 0f, 0.8f);
+                c.sigilZ = number(sigil, "z", c.sigilZ, -2.0f, -0.7f);
+                c.sigilCenterX = number(sigil, "cx", c.sigilCenterX, 0.1f, 0.9f);
+                c.sigilCenterY = number(sigil, "cy", c.sigilCenterY, 0.1f, 0.9f);
+                c.sigilColorA = color(sigil.optJSONArray("colorA"), c.sigilColorA);
+                c.sigilColorB = color(sigil.optJSONArray("colorB"), c.sigilColorB);
             }
             c.shadow = number(scene, "shadow", c.shadow, 0f, 0.7f);
             c.midAdditive = "additive".equalsIgnoreCase(scene.optString("midBlend", ""));
