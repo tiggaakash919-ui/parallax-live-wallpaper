@@ -101,7 +101,24 @@ jobs:
           find AndroidManifest.xml build.sh src tools res -type f | sort | xargs sha256sum > "$RUNNER_TEMP/pre-build.sha256"
           cat "$RUNNER_TEMP/pre-build.sha256"
 
-      - name: Build APK with original build.sh
+      - name: Restore signing key (optional, keeps the same signature between builds)
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::warning::KEYSTORE_B64 secret not set. This APK gets a new signature and cannot update an installed copy."
+            exit 0
+          fi
+          test -n "$KEYSTORE_PASS" || { echo "::error::KEYSTORE_PASS secret is missing"; exit 1; }
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          echo "KEYSTORE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+          echo "KEY_ALIAS=parallax" >> "$GITHUB_ENV"
+
+      - name: Build APK with build.sh
+        env:
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
         run: |
           set -euo pipefail
           chmod +x build.sh

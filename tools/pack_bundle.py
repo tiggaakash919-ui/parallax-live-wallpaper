@@ -72,11 +72,30 @@ def build_relief_map(depth_path: Path, fg_img: Image.Image, rw: int = 160, rh: i
     return buf.getvalue()
 
 
+def centred_depth(depth_path: Path, layer: Image.Image) -> bytes:
+    """Resize a grayscale depth map (bright = near) and shift it so the layer's mean depth is 128."""
+    depth = Image.open(depth_path).convert("L").resize((192, 416), Image.Resampling.BILINEAR)
+    depth = depth.filter(ImageFilter.GaussianBlur(radius=2.0))
+    alpha = layer.convert("RGBA").split()[-1].resize(depth.size, Image.Resampling.BILINEAR)
+    histogram = depth.histogram(alpha.point(lambda a: 255 if a >= 128 else 0))
+    count = sum(histogram)
+    mean = sum(i * n for i, n in enumerate(histogram)) / count if count else 128.0
+    depth = depth.point(lambda v: max(0, min(255, round(128 + (v - mean) * 1.6))))
+    buf = io.BytesIO()
+    depth.save(buf, "PNG")
+    return buf.getvalue()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Pack layered assets into a .wpbundle for Parallax Live.")
     parser.add_argument("--bg", required=True, type=Path, help="Clean background plate (JPG or PNG)")
     parser.add_argument("--fg", required=True, type=Path, help="Foreground subject cutout with alpha (PNG or WebP)")
     parser.add_argument("--depth", type=Path, help="Optional grayscale depth map (bright=near, dark=far)")
+    parser.add_argument("--mid", type=Path, help="Optional midground cutout with alpha (PNG or WebP)")
+    parser.add_argument("--depth-bg", type=Path, help="Optional depth map for the background")
+    parser.add_argument("--depth-mid", type=Path, help="Optional depth map for the midground")
+    parser.add_argument("--depth-fg", type=Path, help="Optional depth map for the foreground")
+    parser.add_argument("--fog", type=float, default=0.12, help="Haze on far layers, 0..0.5")
     parser.add_argument("--sway", type=Path, help="Optional grayscale wind-sway weight map")
     parser.add_argument("--swing", type=Path, help="Optional RGB wind direction/lag map")
     parser.add_argument("--title", default="", help="Display label stored in meta.json")
@@ -113,22 +132,35 @@ def main() -> None:
     fg_buf = io.BytesIO()
     fg.save(fg_buf, "WEBP", quality=92, method=4)
 
+    mid = None
+    if args.mid:
+        mid = Image.open(args.mid).convert("RGBA")
+        if mid.size != bg.size:
+            mid = mid.resize(bg.size, Image.Resampling.LANCZOS)
+    if args.depth_mid and mid is None:
+        parser.error("--depth-mid needs --mid")
+    if not 0.0 <= args.fog <= 0.5:
+        parser.error("--fog must be between 0 and 0.5")
+
     thumb = bg.convert("RGBA")
+    if mid is not None:
+        thumb.alpha_composite(mid)
     thumb.alpha_composite(fg)
     thumb = thumb.convert("RGB")
     thumb.thumbnail((360, 780), Image.Resampling.LANCZOS)
     thumb_buf = io.BytesIO()
     thumb.save(thumb_buf, "PNG")
 
-    has_relief = args.depth is not None
+    has_relief = any((args.depth, args.depth_bg, args.depth_mid, args.depth_fg))
     meta = {
-        "version": 1,
+        "version": 2,
         "character": args.title or args.out.stem,
         "style": args.style,
         "width": bg.width,
         "height": bg.height,
         "tint": tint,
         "relief": has_relief,
+        "scene": {"atmosphere": {"fog": args.fog}},
     }
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -139,6 +171,15 @@ def main() -> None:
         zf.writestr("meta.json", json.dumps(meta, indent=2) + "\n")
         if args.depth:
             zf.writestr("relief.png", build_relief_map(args.depth, fg))
+        if mid is not None:
+            mid_buf = io.BytesIO()
+            mid.save(mid_buf, "WEBP", quality=92, method=4)
+            zf.writestr("mid.webp", mid_buf.getvalue())
+        for path, layer, name in ((args.depth_bg, bg, "depth_bg.png"),
+                                  (args.depth_mid, mid, "depth_mid.png"),
+                                  (args.depth_fg, fg, "depth_fg.png")):
+            if path:
+                zf.writestr(name, centred_depth(path, layer))
         if args.sway:
             zf.write(args.sway, "sway.png")
         if args.swing:

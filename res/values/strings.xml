@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Parallax Live</string>
-    <string name="description">Layered 3D parallax live wallpaper with per-vertex depth relief, optional wind sway, and ambient motes.</string>
+    <string name="description">Perspective 3D depth live wallpaper with gyroscope motion, layered scenes, wind sway and ambient motes.</string>
 </resources>

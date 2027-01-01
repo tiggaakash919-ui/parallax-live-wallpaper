@@ -73,11 +73,16 @@ public class MainActivity extends Activity {
     private static final String PREF_SMOOTHING = LiveService.PREF_SMOOTHING;
     private static final String PREF_MOTION_RANGE = LiveService.PREF_MOTION_RANGE;
     private static final String PREF_REDUCED_MOTION = LiveService.PREF_REDUCED_MOTION;
+    private static final String PREF_DEPTH_STRENGTH = LiveService.PREF_DEPTH_STRENGTH;
+    private static final String PREF_CINEMATIC = LiveService.PREF_CINEMATIC;
+    private static final String PREF_GL = LiveService.PREF_GL;
     private static final String TAG = "ParallaxLive";
     private static final String IMPORT_TMP_PREFIX = ".import-";
     private static final long MAX_IMPORT_BYTES = 256L * 1024 * 1024;
     private static final List<String> BUNDLE_FILES = Arrays.asList(
-            "bg.jpg", "bg.png", "fg.webp", "fg.png", "relief.png", "sway.png", "swing.png", "thumb.png", "meta.json");
+            "bg.jpg", "bg.png", "mid.webp", "mid.png", "fg.webp", "fg.png",
+            "depth_bg.png", "depth_mid.png", "depth_fg.png",
+            "relief.png", "sway.png", "swing.png", "thumb.png", "meta.json");
 
     private SharedPreferences prefs;
     private LinearLayout scenesContainer;
@@ -87,6 +92,8 @@ public class MainActivity extends Activity {
     private SeekBar sbSensitivity;
     private SeekBar sbSmoothing;
     private SeekBar sbMotionRange;
+    private SeekBar sbDepthStrength;
+    private TextView valDepthStrength;
     private TextView valSensitivity;
     private TextView valSmoothing;
     private TextView valMotionRange;
@@ -228,7 +235,7 @@ public class MainActivity extends Activity {
         root.addView(brandRow);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("Multi-layer parallax & 3D depth relief live wallpaper");
+        subtitle.setText("Perspective 3D depth live wallpaper");
         subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         subtitle.setTextColor(Color.parseColor("#9ca3af"));
         subtitle.setPadding(0, 0, 0, dp(18));
@@ -288,7 +295,7 @@ public class MainActivity extends Activity {
 
         LinearLayout rowRelief = createSwitchRow(
                 "3D Depth Relief Mesh",
-                "Per-vertex depth displacement from relief.png",
+                "Shape each layer using its depth map",
                 prefs.getBoolean(PREF_RELIEF, true),
                 (buttonView, isChecked) -> prefs.edit().putBoolean(PREF_RELIEF, isChecked).apply()
         );
@@ -308,6 +315,39 @@ public class MainActivity extends Activity {
                 (buttonView, isChecked) -> prefs.edit().putBoolean(PREF_MOTES, isChecked).apply()
         );
         settingsCard.addView(rowMotes);
+
+        settingsCard.addView(makeDivider());
+
+        settingsCard.addView(createSwitchRow(
+                "3D Renderer (OpenGL ES 3.0)",
+                "Real perspective depth. If it stays 2D after switching on, restart the phone",
+                prefs.getBoolean(PREF_GL, true),
+                (buttonView, isChecked) -> prefs.edit().putBoolean(PREF_GL, isChecked).apply()
+        ));
+
+        settingsCard.addView(makeDivider());
+
+        settingsCard.addView(createSwitchRow(
+                "Cinematic Lighting",
+                "Light, haze, shadow and vignette (3D renderer)",
+                prefs.getBoolean(PREF_CINEMATIC, true),
+                (buttonView, isChecked) -> prefs.edit().putBoolean(PREF_CINEMATIC, isChecked).apply()
+        ));
+
+        settingsCard.addView(makeDivider());
+
+        int initDepth = prefs.getInt(PREF_DEPTH_STRENGTH, LiveService.DEFAULT_DEPTH_STRENGTH);
+        valDepthStrength = makeValueLabel(initDepth + "%");
+        sbDepthStrength = makeSeekBar(initDepth, (progress, fromUser) -> {
+            valDepthStrength.setText(progress + "%");
+            if (fromUser) prefs.edit().putInt(PREF_DEPTH_STRENGTH, progress).apply();
+        });
+        settingsCard.addView(createSeekRow(
+                "3D Depth Strength",
+                "Distance between layers (3D renderer)",
+                valDepthStrength,
+                sbDepthStrength
+        ));
 
         settingsCard.addView(makeDivider());
 
@@ -541,7 +581,9 @@ public class MainActivity extends Activity {
                 .putInt(PREF_SMOOTHING, LiveService.DEFAULT_SMOOTHING)
                 .putInt(PREF_MOTION_RANGE, LiveService.DEFAULT_MOTION_RANGE)
                 .putBoolean(PREF_REDUCED_MOTION, false)
+                .putInt(PREF_DEPTH_STRENGTH, LiveService.DEFAULT_DEPTH_STRENGTH)
                 .apply();
+        if (sbDepthStrength != null) sbDepthStrength.setProgress(LiveService.DEFAULT_DEPTH_STRENGTH);
         if (swReducedMotion != null) swReducedMotion.setChecked(false);
         if (sbSensitivity != null) sbSensitivity.setProgress(LiveService.DEFAULT_SENSITIVITY);
         if (sbSmoothing != null) sbSmoothing.setProgress(LiveService.DEFAULT_SMOOTHING);
@@ -697,7 +739,7 @@ public class MainActivity extends Activity {
                 }
             }
             if (!LiveService.hasDecodableAssets(tmp)) {
-                return "Invalid bundle (needs a readable bg.jpg/png and fg.webp/png)";
+                return "Invalid bundle (needs a readable bg.jpg/png and fg.webp/png; mid must be readable if present)";
             }
             File target = new File(scenesDir, stem);
             deleteRecursive(target);
@@ -768,13 +810,18 @@ public class MainActivity extends Activity {
                             String charName = obj.optString("character", "");
                             String style = obj.optString("style", "");
                             boolean hasRelief = obj.optBoolean("relief", new File(f, "relief.png").exists());
+                            boolean layered = new File(f, "mid.webp").exists() || new File(f, "mid.png").exists();
+                            hasRelief = hasRelief || new File(f, "depth_fg.png").exists()
+                                    || new File(f, "depth_bg.png").exists();
                             details = (charName.isEmpty() ? "" : charName + " · ") +
+                                    (layered ? "3 Layers · " : "") +
                                     (style.isEmpty() ? "" : style + " · ") +
                                     (hasRelief ? "3D Relief" : "2D Layers");
                         } catch (Exception ignored) {}
                     }
                     if (details.isEmpty()) {
-                        boolean hasRelief = new File(f, "relief.png").exists();
+                        boolean hasRelief = new File(f, "relief.png").exists() || new File(f, "depth_fg.png").exists()
+                                || new File(f, "depth_bg.png").exists();
                         String dateStr = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(new Date(f.lastModified()));
                         details = (hasRelief ? "3D Relief · " : "2D Layers · ") + dateStr;
                     }
@@ -820,7 +867,7 @@ public class MainActivity extends Activity {
         card.addView(title);
 
         TextView desc = new TextView(this);
-        desc.setText("1. Pack bg.jpg (or bg.png), fg.webp (or fg.png), and optional relief.png into a .wpbundle or .zip.\n2. Transfer it to your phone and tap '+ Import Bundle' above, or open it with Parallax Live.\n3. Assign separate scenes to Home and Lock screens.");
+        desc.setText("1. Pack bg.jpg (or bg.png), fg.webp (or fg.png), and optional mid.webp and depth maps into a .wpbundle or .zip.\n2. Transfer it to your phone and tap '+ Import Bundle' above, or open it with Parallax Live.\n3. Assign separate scenes to Home and Lock screens.");
         desc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         desc.setTextColor(Color.parseColor("#a1a1aa"));
         desc.setLineSpacing(dp(3), 1f);
