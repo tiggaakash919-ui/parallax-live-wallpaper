@@ -70,15 +70,16 @@ final class GlRenderer implements SceneRenderer {
     private int layerProgram;
     private int moteProgram;
     private int meshVao;
+    private int shardVao;
     private int moteVao;
-    private final int[] buffers = new int[3]; // mesh vertices, mesh indices, motes
+    private final int[] buffers = new int[4]; // mesh vertices, mesh indices, motes, shard quad
     private int indexCount;
     private int flatTexture;
     private int blackTexture;
 
-    private int uViewProj, uHalf, uOffset, uZ, uRelief, uDistance, uTime, uSway, uHasSwing, uSpin;
+    private int uViewProj, uHalf, uOffset, uZ, uRelief, uDistance, uTime, uSway, uHasSwing, uSpin, uUvRect;
     private int uDepthTexel, uTexel, uResolution, uLight, uLightStrength, uRimColor, uRimStrength;
-    private int uEmissiveStrength, uPulse;
+    private int uEmissiveStrength, uPulse, uMidFlow, uMidPulse, uFragTime;
     private int uFogColor, uFog, uVignette, uBlur, uShadow, uReceiverHalf;
     private int uMoteViewProj, uMoteTint;
 
@@ -119,6 +120,7 @@ final class GlRenderer implements SceneRenderer {
         uSway = location("u_sway");
         uHasSwing = location("u_hasSwing");
         uSpin = location("u_spin");
+        uUvRect = location("u_uvRect");
         uDepthTexel = location("u_depthTexel");
         uTexel = location("u_texel");
         uResolution = location("u_resolution");
@@ -128,6 +130,9 @@ final class GlRenderer implements SceneRenderer {
         uRimStrength = location("u_rimStrength");
         uEmissiveStrength = location("u_emissiveStrength");
         uPulse = location("u_pulse");
+        uMidFlow = location("u_midFlow");
+        uMidPulse = location("u_midPulse");
+        uFragTime = location("u_fragTime");
         uFogColor = location("u_fogColor");
         uFog = location("u_fog");
         uVignette = location("u_vignette");
@@ -145,6 +150,7 @@ final class GlRenderer implements SceneRenderer {
         GLES30.glUniform1i(location("u_emissive"), 5);
 
         createMesh();
+        createShardQuad();
         createMoteBuffer();
         flatTexture = dataTexture(new byte[]{(byte) 128}, 1, 1);
         blackTexture = dataTexture(new byte[]{0}, 1, 1);
@@ -180,7 +186,7 @@ final class GlRenderer implements SceneRenderer {
         int[] vao = new int[1];
         GLES30.glGenVertexArrays(1, vao, 0);
         meshVao = vao[0];
-        GLES30.glGenBuffers(3, buffers, 0);
+        GLES30.glGenBuffers(4, buffers, 0);
         GLES30.glBindVertexArray(meshVao);
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, buffers[0]);
         GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, vertices.capacity() * 4, vertices, GLES30.GL_STATIC_DRAW);
@@ -188,6 +194,23 @@ final class GlRenderer implements SceneRenderer {
         GLES30.glVertexAttribPointer(0, 2, GLES30.GL_FLOAT, false, 0, 0);
         GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, buffers[1]);
         GLES30.glBufferData(GLES30.GL_ELEMENT_ARRAY_BUFFER, indexCount * 2, indices, GLES30.GL_STATIC_DRAW);
+        GLES30.glBindVertexArray(0);
+    }
+
+    private void createShardQuad() {
+        FloatBuffer quad = ByteBuffer.allocateDirect(6 * 2 * 4)
+                .order(ByteOrder.nativeOrder()).asFloatBuffer();
+        quad.put(0f).put(0f).put(0f).put(1f).put(1f).put(0f)
+                .put(1f).put(0f).put(0f).put(1f).put(1f).put(1f);
+        quad.flip();
+        int[] vao = new int[1];
+        GLES30.glGenVertexArrays(1, vao, 0);
+        shardVao = vao[0];
+        GLES30.glBindVertexArray(shardVao);
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, buffers[3]);
+        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, quad.capacity() * 4, quad, GLES30.GL_STATIC_DRAW);
+        GLES30.glEnableVertexAttribArray(0);
+        GLES30.glVertexAttribPointer(0, 2, GLES30.GL_FLOAT, false, 0, 0);
         GLES30.glBindVertexArray(0);
     }
 
@@ -348,7 +371,11 @@ final class GlRenderer implements SceneRenderer {
         if (f.motes) drawMotes(s, 2, f, distance, screenAspect);
         if (hasFx) {
             if (c.fxAdditive) GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE);
-            drawLayer(s, SceneConfig.FX, f, distance, screenAspect, effects, travel, c.fxAdditive);
+            if (!c.fxShards.isEmpty()) {
+                drawFxShards(s, f, distance, screenAspect, travel, c.fxAdditive);
+            } else {
+                drawLayer(s, SceneConfig.FX, f, distance, screenAspect, effects, travel, c.fxAdditive);
+            }
             if (c.fxAdditive) GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE_MINUS_SRC_ALPHA);
         }
         GLES30.glBindVertexArray(0);
@@ -398,6 +425,10 @@ final class GlRenderer implements SceneRenderer {
         GLES30.glUniform1f(uSway, layer == SceneConfig.FG && s.sway != 0 ? SWAY_AMP * f.swayScale : 0f);
         GLES30.glUniform1f(uHasSwing, s.swing != 0 ? 1f : 0f);
         GLES30.glUniform1f(uSpin, 0f);
+        GLES30.glUniform4f(uUvRect, 0f, 0f, 1f, 1f);
+        GLES30.glUniform1f(uMidFlow, 0f);
+        GLES30.glUniform1f(uMidPulse, 0f);
+        GLES30.glUniform1f(uFragTime, f.t);
         GLES30.glUniform2f(uTexel, s.texel[layer][0], s.texel[layer][1]);
         GLES30.glUniform2f(uResolution, width, height);
     }
@@ -414,8 +445,13 @@ final class GlRenderer implements SceneRenderer {
         boolean hasDepth = s.depth[layer] != 0;
         GLES30.glUniform1f(uZ, c.z[layer] * f.depthScale);
         GLES30.glUniform1f(uRelief, f.relief && hasDepth ? c.relief[layer] * f.depthScale : 0f);
-        if (layer == SceneConfig.MID && c.midSpin != 0f && !f.reducedMotion) {
-            GLES30.glUniform1f(uSpin, (float) Math.toRadians(c.midSpin * f.t));
+        boolean animate = !f.reducedMotion && !f.lowPower;
+        if (layer == SceneConfig.MID) {
+            if (c.midSpin != 0f && animate) {
+                GLES30.glUniform1f(uSpin, (float) Math.toRadians(c.midSpin * f.t));
+            }
+            if (animate && c.midFlow > 0f) GLES30.glUniform1f(uMidFlow, c.midFlow);
+            if (animate && c.midPulse > 0f) GLES30.glUniform1f(uMidPulse, c.midPulse);
         }
         GLES30.glUniform2f(uOffset, 0f, 0f);
         GLES30.glUniform1f(uShadow, 0f);
@@ -434,6 +470,46 @@ final class GlRenderer implements SceneRenderer {
         // A slight mip bias on the far plane reads as depth of field.
         GLES30.glUniform1f(uBlur, effects && layer == SceneConfig.BG && c.fog > 0f ? 0.6f : 0f);
         GLES30.glDrawElements(GLES30.GL_TRIANGLES, indexCount, GLES30.GL_UNSIGNED_SHORT, 0);
+    }
+
+    /** Renders individual crystal shard quads from fx.webp with slow independent float and rotation. */
+    private void drawFxShards(GpuScene s, FrameState f, float distance, float screenAspect,
+                              float travel, boolean additive) {
+        SceneConfig c = s.config;
+        GLES30.glUseProgram(layerProgram);
+        GLES30.glBindVertexArray(shardVao);
+        bindLayer(s, SceneConfig.FX, f, distance);
+        computeHalfSize(s, SceneConfig.FX, f, distance, screenAspect, travel);
+        float fullW = halfSize[0], fullH = halfSize[1];
+        boolean animate = !f.reducedMotion && !f.lowPower;
+
+        GLES30.glUniform1f(uRelief, 0f);
+        GLES30.glUniform1f(uShadow, 0f);
+        GLES30.glUniform1f(uLightStrength, 0f);
+        GLES30.glUniform1f(uRimStrength, 0f);
+        GLES30.glUniform1f(uEmissiveStrength, 0f);
+        GLES30.glUniform1f(uFog, 0f);
+        GLES30.glUniform1f(uVignette, 0f);
+        GLES30.glUniform1f(uBlur, 0f);
+        GLES30.glUniform2f(uReceiverHalf, fullW, fullH);
+
+        for (int i = 0; i < c.fxShards.size(); i++) {
+            SceneConfig.FxShard sh = c.fxShards.get(i);
+            float cu = sh.u + sh.w * 0.5f;
+            float cv = sh.v + sh.h * 0.5f;
+            float cx = (cu - 0.5f) * 2f * fullW;
+            float cy = (0.5f - cv) * 2f * fullH;
+            float bobX = animate ? (float) Math.sin(f.t * sh.speed * 0.65f + sh.phase) * sh.amp * 0.45f : 0f;
+            float bobY = animate ? (float) Math.cos(f.t * sh.speed + sh.phase) * sh.amp : 0f;
+            float angle = animate ? (float) Math.toRadians(sh.rotDeg * Math.sin(f.t * sh.speed * 0.52f + sh.phase)) : 0f;
+            float z = sh.z * f.depthScale;
+            GLES30.glUniform1f(uZ, z);
+            GLES30.glUniform2f(uHalf, sh.w * fullW, sh.h * fullH);
+            GLES30.glUniform2f(uOffset, cx + bobX, cy + bobY);
+            GLES30.glUniform1f(uSpin, angle);
+            GLES30.glUniform4f(uUvRect, sh.u, sh.v, sh.w, sh.h);
+            GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 6);
+        }
     }
 
     /** Soft shadow of the subject projected onto the layer behind it. */
@@ -483,7 +559,8 @@ final class GlRenderer implements SceneRenderer {
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, buffers[2]);
         GLES30.glBufferSubData(GLES30.GL_ARRAY_BUFFER, 0, count * 5 * 4, moteData);
         GLES30.glUniformMatrix4fv(uMoteViewProj, 1, false, viewProjection, 0);
-        setColor(uMoteTint, s.config.tint);
+        int moteColor = (s.config.sparkColors != null) ? s.config.sparkColors[band] : s.config.tint;
+        setColor(uMoteTint, moteColor);
         GLES30.glDrawArrays(GLES30.GL_POINTS, 0, count);
     }
 

@@ -43,14 +43,94 @@ def clean_black_to_rgba(img: Image.Image, noise_floor: int = 14, boost: float = 
     return out
 
 
-def seal_mask_holes(mask_l: Image.Image, max_hole_frac: float = 0.025) -> Image.Image:
-    """Seal thin internal contour lines and small enclosed holes inside a white character mask."""
+def clean_black_to_crystal_rgba(img: Image.Image, noise_floor: int = 16) -> Image.Image:
+    """Convert crystal shards on solid #000000 black into crisp translucent premult-safe RGBA."""
+    rgb = img.convert("RGB")
+    px = rgb.load()
+    w, h = rgb.size
+    out = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    opx = out.load()
+    for y in range(h):
+        for x in range(w):
+            r, g, b = px[x, y]
+            mx = max(r, g, b)
+            if mx <= noise_floor:
+                continue
+            t = min(1.0, (mx - noise_floor) / 88.0)
+            a = min(245, int((t ** 0.72) * 245))
+            # Slightly richer edge alpha prevents chalky washed-out glass
+            opx[x, y] = (r, g, b, a)
+    return out
+
+
+def extract_fx_shards(fx_raw: Image.Image, noise_floor: int = 24, max_shards: int = 14) -> list:
+    """Detect individual floating crystal shards in fx_crystals.jpg as normalized UV rects."""
+    w, h = fx_raw.size
+    sw, sh = max(1, w // 4), max(1, h // 4)
+    small = fx_raw.convert("L").resize((sw, sh), Image.Resampling.BILINEAR)
+    spx = small.load()
+    visited = bytearray(sw * sh)
+    boxes = []
+    min_area = 28  # ignores tiny micro-sparks while capturing every real shard
+
+    for sy in range(sh):
+        for sx in range(sw):
+            idx = sy * sw + sx
+            if visited[idx] or spx[sx, sy] < noise_floor:
+                continue
+            x0 = x1 = sx
+            y0 = y1 = sy
+            area = 0
+            q = deque([(sx, sy)])
+            visited[idx] = 1
+            while q:
+                cx, cy = q.popleft()
+                area += 1
+                if cx < x0: x0 = cx
+                if cx > x1: x1 = cx
+                if cy < y0: y0 = cy
+                if cy > y1: y1 = cy
+                for nx, ny in ((cx - 1, cy), (cx + 1, cy), (cx, cy - 1), (cx, cy + 1)):
+                    if 0 <= nx < sw and 0 <= ny < sh:
+                        nidx = ny * sw + nx
+                        if not visited[nidx] and spx[nx, ny] >= noise_floor:
+                            visited[nidx] = 1
+                            q.append((nx, ny))
+            if area >= min_area:
+                boxes.append((area, x0 / sw, y0 / sh, (x1 + 1) / sw, (y1 + 1) / sh))
+
+    boxes.sort(reverse=True)
+    shards = []
+    pad_u = 10.0 / w
+    pad_v = 10.0 / h
+    for i, (area, x0, y0, x1, y1) in enumerate(boxes[:max_shards]):
+        u = max(0.0, x0 - pad_u)
+        v = max(0.0, y0 - pad_v)
+        rw = min(1.0 - u, (x1 - x0) + 2.0 * pad_u)
+        rh = min(1.0 - v, (y1 - y0) + 2.0 * pad_v)
+        # Larger shards sit closer and drift/rotate more calmly than small ones
+        is_big = area > 260
+        z = 0.68 if is_big else (0.50 + (i % 4) * 0.045)
+        shards.append({
+            "u": round(u, 4),
+            "v": round(v, 4),
+            "w": round(rw, 4),
+            "h": round(rh, 4),
+            "z": round(min(0.76, z), 3),
+            "speed": round(0.48 + (i % 5) * 0.11, 3),
+            "amp": round(0.014 if is_big else 0.024, 4),
+            "rot": round((2.4 if is_big else 5.8) * (1 if i % 2 == 0 else -1), 2),
+            "phase": round(i * 1.37, 3),
+        })
+    return shards
+
+
+def find_enclosed_hole_mask(mask_l: Image.Image, max_hole_frac: float = 0.025) -> tuple:
+    """Returns (sealed_mask, holes_only_mask) so holes can be patched from fg_robe_clean without touching original."""
     # Seal thin 1-3 px internal lines via morphological closing
     closed = mask_l.point(lambda v: 255 if v >= 120 else 0)
     closed = closed.filter(ImageFilter.MaxFilter(7)).filter(ImageFilter.MinFilter(7))
 
-    # Fill enclosed small black components (e.g. crystal cutout diamonds inside torso)
-    # on a 1/2 resolution grid for speed, then blend back seamlessly.
     w, h = closed.size
     sw, sh = max(1, w // 2), max(1, h // 2)
     small = closed.resize((sw, sh), Image.Resampling.NEAREST)
@@ -85,9 +165,10 @@ def seal_mask_holes(mask_l: Image.Image, max_hole_frac: float = 0.025) -> Image.
                 for cx, cy in comp:
                     fpx[cx, cy] = 255
 
-    fill_up = fill_img.resize((w, h), Image.Resampling.NEAREST).filter(ImageFilter.MaxFilter(3))
-    sealed = ImageChops.lighter(closed, fill_up)
-    return sealed.filter(ImageFilter.GaussianBlur(1.0))
+    fill_up = fill_img.resize((w, h), Image.Resampling.NEAREST).filter(ImageFilter.MaxFilter(5))
+    sealed = ImageChops.lighter(closed, fill_up).filter(ImageFilter.GaussianBlur(1.2))
+    holes = fill_up.filter(ImageFilter.MaxFilter(7)).filter(ImageFilter.GaussianBlur(3.0))
+    return sealed, holes
 
 
 def build_depth_bg(size: tuple[int, int]) -> Image.Image:
@@ -211,17 +292,32 @@ def prepare(src_dir: Path, out_dir: Path) -> None:
     mid = clean_black_to_rgba(mid_raw, noise_floor=16, boost=0.90)
     mid.save(out_dir / "mid.webp", "WEBP", quality=90, method=4)
 
-    # 3. Foreground character: 100% original uploaded pixels through cleaned silhouette mask
+    # 3. Foreground character: 100% original uploaded pixels everywhere EXCEPT the exact enclosed
+    #    crystal-cutout holes on the torso/robe, patched from derived fg_robe_clean.jpg so there
+    #    are ZERO duplicate baked-in crystals and ZERO holes when foreground crystals float/tilt.
     mask_raw = Image.open(src_dir / "fg_mask.jpg").convert("L").resize((w, h), Image.Resampling.LANCZOS)
-    fg_mask = seal_mask_holes(mask_raw, max_hole_frac=0.025)
-    fg = orig.convert("RGBA")
+    fg_mask, hole_patch_mask = find_enclosed_hole_mask(mask_raw, max_hole_frac=0.025)
+    fg_rgb = orig.copy()
+    robe_clean_path = src_dir / "fg_robe_clean.jpg"
+    if robe_clean_path.exists():
+        robe_clean = Image.open(robe_clean_path).convert("RGB").resize((w, h), Image.Resampling.LANCZOS)
+        # Also cover the small bottom-left crystal region (~x=25%, y=95%) cleanly if near edge
+        extra = Image.new("L", (w, h), 0)
+        ex_px = extra.load()
+        for yy in range(int(h * 0.87), h):
+            for xx in range(int(w * 0.16), int(w * 0.34)):
+                ex_px[xx, yy] = 255
+        patch_mask = ImageChops.lighter(hole_patch_mask, extra.filter(ImageFilter.GaussianBlur(8.0)))
+        fg_rgb = Image.composite(robe_clean, orig, patch_mask)
+    fg = fg_rgb.convert("RGBA")
     fg.putalpha(fg_mask)
     fg.save(out_dir / "fg.webp", "WEBP", quality=92, method=4)
 
-    # 4. Foreground floating crystals & sparks FX overlay (pop-out in front of character)
+    # 4. Foreground floating crystals & sparks FX overlay (crisp premultiplied glass + per-shard UV boxes)
     fx_raw = Image.open(src_dir / "fx_crystals.jpg").convert("RGB").resize((w, h), Image.Resampling.LANCZOS)
-    fx = clean_black_to_rgba(fx_raw, noise_floor=15, boost=1.0)
+    fx = clean_black_to_crystal_rgba(fx_raw, noise_floor=16)
     fx.save(out_dir / "fx.webp", "WEBP", quality=90, method=4)
+    fx_shards = extract_fx_shards(fx_raw, noise_floor=24, max_shards=14)
 
     # 5. Depth maps (<= 512 cap, smooth gradients to prevent mesh folding)
     depth_size = (256, max(1, round(256 * h / w)))
@@ -253,11 +349,12 @@ def prepare(src_dir: Path, out_dir: Path) -> None:
     # 7. Composite thumbnail for MainActivity library card
     thumb = composite_additive(bg, mid).convert("RGBA")
     thumb.alpha_composite(fg)
-    thumb = composite_additive(thumb.convert("RGB"), fx)
+    thumb.alpha_composite(fx)
+    thumb = thumb.convert("RGB")
     thumb.thumbnail((360, 780), Image.Resampling.LANCZOS)
     thumb.save(out_dir / "thumb.png", "PNG")
 
-    # 8. Scene metadata (version 2 with opt-in FX, additive energy, emissive pulse)
+    # 8. Scene metadata (version 2 with flowing energy, emissive pulse, and individual crystal shards)
     meta = {
         "version": 2,
         "character": "Crimson Energy Warrior",
@@ -268,12 +365,12 @@ def prepare(src_dir: Path, out_dir: Path) -> None:
         "relief": True,
         "scene": {
             "layers": {
-                "bg": {"z": -1.65, "relief": 0.14},
-                "mid": {"z": -0.60, "relief": 0.10},
-                "fg": {"z": 0.26, "relief": 0.18},
+                "bg": {"z": -1.80, "relief": 0.14},
+                "mid": {"z": -0.65, "relief": 0.10},
+                "fg": {"z": 0.20, "relief": 0.18},
                 "fx": {"z": 0.58, "relief": 0.08},
             },
-            "camera": {"fov": 40, "parallax": 1.05},
+            "camera": {"fov": 40, "parallax": 1.08},
             "atmosphere": {
                 "fogColor": [38, 22, 76],
                 "fog": 0.08,
@@ -286,13 +383,17 @@ def prepare(src_dir: Path, out_dir: Path) -> None:
             },
             "shadow": 0.0,
             "midBlend": "additive",
-            "fxBlend": "additive",
-            "emissive": 0.36,
+            "midFlow": 0.011,
+            "midPulse": 0.24,
+            "fxBlend": "normal",
+            "emissive": 0.38,
             "pulseSpeed": 0.85,
+            "sparkColors": [[165, 110, 255], [72, 224, 255], [255, 108, 208]],
+            "fxShards": fx_shards,
         },
     }
     (out_dir / "meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
-    print(f"Prepared Anime Energy scene ({w}x{h}) in {out_dir}")
+    print(f"Prepared Anime Energy scene ({w}x{h}, shards={len(fx_shards)}) in {out_dir}")
 
 
 if __name__ == "__main__":

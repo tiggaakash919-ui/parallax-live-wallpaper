@@ -5,6 +5,9 @@ import android.graphics.Color;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
  * Optional scene settings from meta.json. Every value is clamped, and anything missing or malformed
  * falls back to a default, so version 1 bundles keep working unchanged.
@@ -47,8 +50,33 @@ final class SceneConfig {
     boolean midAdditive = false;
     boolean fxAdditive = false;
     float midSpin = 0f; // optional degrees/sec rotation for mid energy sigil
+    float midFlow = 0f; // optional UV flow warp strength for mid energy ribbons
+    float midPulse = 0f; // optional traveling luminance wave amplitude for mid energy ribbons
     float emissive = 0f; // opt-in emissive mask glow strength
     float pulseSpeed = 0.85f; // gentle idle pulse speed (rad/sec * factor)
+    int[] sparkColors = null; // optional 3-band RGB tint overrides for motes/sparks
+    final List<FxShard> fxShards = new ArrayList<>();
+
+    static final class FxShard {
+        final float u, v, w, h;
+        final float z;
+        final float speed;
+        final float amp;
+        final float rotDeg;
+        final float phase;
+
+        FxShard(float u, float v, float w, float h, float z, float speed, float amp, float rotDeg, float phase) {
+            this.u = u;
+            this.v = v;
+            this.w = w;
+            this.h = h;
+            this.z = z;
+            this.speed = speed;
+            this.amp = amp;
+            this.rotDeg = rotDeg;
+            this.phase = phase;
+        }
+    }
 
     static SceneConfig parse(String json) {
         SceneConfig c = new SceneConfig();
@@ -88,8 +116,43 @@ final class SceneConfig {
             c.midAdditive = "additive".equalsIgnoreCase(scene.optString("midBlend", ""));
             c.fxAdditive = "additive".equalsIgnoreCase(scene.optString("fxBlend", ""));
             c.midSpin = number(scene, "midSpin", c.midSpin, -12f, 12f);
+            c.midFlow = number(scene, "midFlow", c.midFlow, 0f, 0.04f);
+            c.midPulse = number(scene, "midPulse", c.midPulse, 0f, 0.5f);
             c.emissive = number(scene, "emissive", c.emissive, 0f, 0.8f);
             c.pulseSpeed = number(scene, "pulseSpeed", c.pulseSpeed, 0f, 2.5f);
+            JSONArray sparks = scene.optJSONArray("sparkColors");
+            if (sparks != null && sparks.length() == 3) {
+                int[] parsed = new int[3];
+                boolean allOk = true;
+                for (int i = 0; i < 3; i++) {
+                    int col = color(sparks.optJSONArray(i), -1);
+                    if (col == -1) {
+                        allOk = false;
+                        break;
+                    }
+                    parsed[i] = col;
+                }
+                if (allOk) c.sparkColors = parsed;
+            }
+            JSONArray shards = scene.optJSONArray("fxShards");
+            if (shards != null) {
+                int limit = Math.min(16, shards.length());
+                for (int i = 0; i < limit; i++) {
+                    JSONObject sh = shards.optJSONObject(i);
+                    if (sh == null) continue;
+                    float u = number(sh, "u", -1f, 0f, 1f);
+                    float v = number(sh, "v", -1f, 0f, 1f);
+                    float w = number(sh, "w", 0f, 0.01f, 1f);
+                    float h = number(sh, "h", 0f, 0.01f, 1f);
+                    if (u < 0f || v < 0f || u + w > 1.001f || v + h > 1.001f) continue;
+                    float z = number(sh, "z", 0.58f, 0.44f, 0.80f);
+                    float speed = number(sh, "speed", 0.7f, 0.1f, 2.5f);
+                    float amp = number(sh, "amp", 0.018f, 0f, 0.06f);
+                    float rot = number(sh, "rot", 4f, -15f, 15f);
+                    float phase = number(sh, "phase", i * 1.1f, -20f, 20f);
+                    c.fxShards.add(new FxShard(u, v, w, h, z, speed, amp, rot, phase));
+                }
+            }
         } catch (Exception ignored) {
             // A broken meta.json must never stop the images from being shown.
         }
