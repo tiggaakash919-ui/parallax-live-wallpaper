@@ -42,6 +42,7 @@ public class LiveService extends WallpaperService {
     static final String PREF_DEPTH_STRENGTH = "depth_strength";
     static final String PREF_CINEMATIC = "cinematic_fx";
     static final String PREF_GL = "renderer_gl";
+    static final String BUILTIN_ANIME = "builtin:anime";
 
     static final int DEFAULT_DEPTH_STRENGTH = 50;
     static final int DEFAULT_SENSITIVITY = 65;
@@ -137,7 +138,8 @@ public class LiveService extends WallpaperService {
         return hasRequiredAssets(dir)
                 && isDecodableImage(pickFile(dir, "bg.jpg", "bg.png"))
                 && isDecodableImage(pickFile(dir, "fg.webp", "fg.png"))
-                && isAbsentOrDecodable(pickFile(dir, "mid.webp", "mid.png"));
+                && isAbsentOrDecodable(pickFile(dir, "mid.webp", "mid.png"))
+                && isAbsentOrDecodable(pickFile(dir, "fx.webp", "fx.png"));
     }
 
     @Override

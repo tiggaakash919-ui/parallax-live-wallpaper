@@ -24,12 +24,16 @@ final class SceneConfig {
     static final int BG = 0;
     static final int MID = 1;
     static final int FG = 2;
-    private static final String[] LAYER_NAMES = {"bg", "mid", "fg"};
+    static final int FX = 3;
+    static final int LAYER_COUNT = 4;
+    private static final String[] LAYER_NAMES = {"bg", "mid", "fg", "fx"};
     /** Allowed z range per layer. The ranges do not overlap, so draw order never changes. */
-    private static final float[][] Z_RANGE = {{-2.5f, -0.9f}, {-0.8f, -0.2f}, {0f, 0.45f}};
+    private static final float[][] Z_RANGE = {
+            {-2.5f, -0.9f}, {-0.8f, -0.2f}, {0f, 0.45f}, {0.48f, 0.78f}
+    };
 
-    final float[] z = {-1.4f, -0.55f, 0.30f};
-    final float[] relief = {0.18f, 0.10f, 0.16f};
+    final float[] z = {-1.4f, -0.55f, 0.30f, 0.58f};
+    final float[] relief = {0.18f, 0.10f, 0.16f, 0.08f};
     float fovDegrees = 40f;
     float parallax = 1f;
     int tint = Color.rgb(255, 247, 232);
@@ -40,6 +44,11 @@ final class SceneConfig {
     float rimStrength = 0.20f;
     int lightColor = Color.rgb(190, 220, 255);
     float shadow = 0f; // opt-in: a scene whose background is open sky must not receive one
+    boolean midAdditive = false;
+    boolean fxAdditive = false;
+    float midSpin = 0f; // optional degrees/sec rotation for mid energy sigil
+    float emissive = 0f; // opt-in emissive mask glow strength
+    float pulseSpeed = 0.85f; // gentle idle pulse speed (rad/sec * factor)
 
     static SceneConfig parse(String json) {
         SceneConfig c = new SceneConfig();
@@ -51,7 +60,7 @@ final class SceneConfig {
             if (scene == null) return c;
             JSONObject layers = scene.optJSONObject("layers");
             if (layers != null) {
-                for (int i = 0; i < 3; i++) {
+                for (int i = 0; i < LAYER_COUNT; i++) {
                     JSONObject layer = layers.optJSONObject(LAYER_NAMES[i]);
                     if (layer == null) continue;
                     c.z[i] = number(layer, "z", c.z[i], Z_RANGE[i][0], Z_RANGE[i][1]);
@@ -76,6 +85,11 @@ final class SceneConfig {
                 c.lightColor = color(light.optJSONArray("color"), c.lightColor);
             }
             c.shadow = number(scene, "shadow", c.shadow, 0f, 0.7f);
+            c.midAdditive = "additive".equalsIgnoreCase(scene.optString("midBlend", ""));
+            c.fxAdditive = "additive".equalsIgnoreCase(scene.optString("fxBlend", ""));
+            c.midSpin = number(scene, "midSpin", c.midSpin, -12f, 12f);
+            c.emissive = number(scene, "emissive", c.emissive, 0f, 0.8f);
+            c.pulseSpeed = number(scene, "pulseSpeed", c.pulseSpeed, 0f, 2.5f);
         } catch (Exception ignored) {
             // A broken meta.json must never stop the images from being shown.
         }

@@ -42,13 +42,14 @@ final class GlRenderer implements SceneRenderer {
     }
 
     private static final class GpuScene {
-        final int[] color = new int[3];
-        final int[] depth = new int[3];
-        final float[][] depthTexel = new float[3][2];
-        final float[][] texel = new float[3][2];
-        final float[] aspect = new float[3];
+        final int[] color = new int[SceneConfig.LAYER_COUNT];
+        final int[] depth = new int[SceneConfig.LAYER_COUNT];
+        final float[][] depthTexel = new float[SceneConfig.LAYER_COUNT][2];
+        final float[][] texel = new float[SceneConfig.LAYER_COUNT][2];
+        final float[] aspect = new float[SceneConfig.LAYER_COUNT];
         int sway;
         int swing;
+        int emissive;
         SceneConfig config;
     }
 
@@ -73,9 +74,11 @@ final class GlRenderer implements SceneRenderer {
     private final int[] buffers = new int[3]; // mesh vertices, mesh indices, motes
     private int indexCount;
     private int flatTexture;
+    private int blackTexture;
 
-    private int uViewProj, uHalf, uOffset, uZ, uRelief, uDistance, uTime, uSway, uHasSwing;
+    private int uViewProj, uHalf, uOffset, uZ, uRelief, uDistance, uTime, uSway, uHasSwing, uSpin;
     private int uDepthTexel, uTexel, uResolution, uLight, uLightStrength, uRimColor, uRimStrength;
+    private int uEmissiveStrength, uPulse;
     private int uFogColor, uFog, uVignette, uBlur, uShadow, uReceiverHalf;
     private int uMoteViewProj, uMoteTint;
 
@@ -115,6 +118,7 @@ final class GlRenderer implements SceneRenderer {
         uTime = location("u_time");
         uSway = location("u_sway");
         uHasSwing = location("u_hasSwing");
+        uSpin = location("u_spin");
         uDepthTexel = location("u_depthTexel");
         uTexel = location("u_texel");
         uResolution = location("u_resolution");
@@ -122,6 +126,8 @@ final class GlRenderer implements SceneRenderer {
         uLightStrength = location("u_lightStrength");
         uRimColor = location("u_rimColor");
         uRimStrength = location("u_rimStrength");
+        uEmissiveStrength = location("u_emissiveStrength");
+        uPulse = location("u_pulse");
         uFogColor = location("u_fogColor");
         uFog = location("u_fog");
         uVignette = location("u_vignette");
@@ -136,10 +142,12 @@ final class GlRenderer implements SceneRenderer {
         GLES30.glUniform1i(location("u_swayMap"), 2);
         GLES30.glUniform1i(location("u_swingMap"), 3);
         GLES30.glUniform1i(location("u_receiver"), 4);
+        GLES30.glUniform1i(location("u_emissive"), 5);
 
         createMesh();
         createMoteBuffer();
         flatTexture = dataTexture(new byte[]{(byte) 128}, 1, 1);
+        blackTexture = dataTexture(new byte[]{0}, 1, 1);
         resourcesReady = true;
     }
 
@@ -211,7 +219,7 @@ final class GlRenderer implements SceneRenderer {
                 // Discard stale errors so the check below only reports this upload.
             }
             scene.config = data.config;
-            for (int i = 0; i < 3; i++) {
+            for (int i = 0; i < SceneConfig.LAYER_COUNT; i++) {
                 Bitmap bitmap = data.layers[i];
                 if (bitmap == null) continue;
                 scene.color[i] = colorTexture(bitmap);
@@ -227,6 +235,7 @@ final class GlRenderer implements SceneRenderer {
             }
             if (data.sway != null) scene.sway = colorTexture(data.sway);
             if (data.swing != null) scene.swing = colorTexture(data.swing);
+            if (data.emissive != null) scene.emissive = colorTexture(data.emissive);
             int error = GLES30.glGetError();
             if (error != GLES30.GL_NO_ERROR) throw new GpuException("texture upload failed: " + error);
             scenes.put(source.identifier(), scene);
@@ -281,7 +290,11 @@ final class GlRenderer implements SceneRenderer {
     }
 
     private static void delete(GpuScene s) {
-        int[] ids = {s.color[0], s.color[1], s.color[2], s.depth[0], s.depth[1], s.depth[2], s.sway, s.swing};
+        int[] ids = {
+                s.color[0], s.color[1], s.color[2], s.color[3],
+                s.depth[0], s.depth[1], s.depth[2], s.depth[3],
+                s.sway, s.swing, s.emissive
+        };
         GLES30.glDeleteTextures(ids.length, ids, 0);
     }
 
@@ -319,17 +332,25 @@ final class GlRenderer implements SceneRenderer {
 
         if (f.motes) moteField.update(f.t, f.dt);
         boolean hasMid = s.color[SceneConfig.MID] != 0;
+        boolean hasFx = s.color[SceneConfig.FX] != 0;
 
-        drawLayer(s, SceneConfig.BG, f, distance, screenAspect, effects, travel);
+        drawLayer(s, SceneConfig.BG, f, distance, screenAspect, effects, travel, false);
         if (!hasMid && effects) drawShadow(s, SceneConfig.BG, f, distance, screenAspect, travel);
         if (f.motes) drawMotes(s, 0, f, distance, screenAspect);
         if (hasMid) {
-            drawLayer(s, SceneConfig.MID, f, distance, screenAspect, effects, travel);
-            if (effects) drawShadow(s, SceneConfig.MID, f, distance, screenAspect, travel);
+            if (c.midAdditive) GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE);
+            drawLayer(s, SceneConfig.MID, f, distance, screenAspect, effects, travel, c.midAdditive);
+            if (c.midAdditive) GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE_MINUS_SRC_ALPHA);
+            if (!c.midAdditive && effects) drawShadow(s, SceneConfig.MID, f, distance, screenAspect, travel);
         }
         if (f.motes) drawMotes(s, 1, f, distance, screenAspect);
-        drawLayer(s, SceneConfig.FG, f, distance, screenAspect, effects, travel);
+        drawLayer(s, SceneConfig.FG, f, distance, screenAspect, effects, travel, false);
         if (f.motes) drawMotes(s, 2, f, distance, screenAspect);
+        if (hasFx) {
+            if (c.fxAdditive) GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE);
+            drawLayer(s, SceneConfig.FX, f, distance, screenAspect, effects, travel, c.fxAdditive);
+            if (c.fxAdditive) GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE_MINUS_SRC_ALPHA);
+        }
         GLES30.glBindVertexArray(0);
     }
 
@@ -338,12 +359,15 @@ final class GlRenderer implements SceneRenderer {
         float z = s.config.z[layer] * f.depthScale;
         float relief = f.relief && s.depth[layer] != 0 ? s.config.relief[layer] * f.depthScale : 0f;
         float farthest = z - relief;
-        float nearest = z + relief;
-        float shift = Math.max(Math.abs(farthest) / (distance - farthest), Math.abs(nearest) / (distance - nearest));
+        float nearest = Math.min(distance - 0.15f, z + relief);
+        float shift = Math.max(Math.abs(farthest) / Math.max(0.15f, distance - farthest),
+                Math.abs(nearest) / Math.max(0.15f, distance - nearest));
         float zoomX = 1f + MAX_PAN * EYE_X * travel * shift / screenAspect;
         float zoomY = 1f + MAX_PAN * EYE_Y * travel * shift;
         float zoom = Math.max(1.02f, Math.max(zoomX, zoomY) + 0.01f);
-        if (layer == SceneConfig.FG) {
+        if (layer == SceneConfig.FX) {
+            zoom += 0.004f * f.breath + 0.055f * f.swipe + 0.05f * f.wake;
+        } else if (layer == SceneConfig.FG) {
             zoom += 0.006f * f.breath + 0.05f * f.swipe + 0.05f * f.wake;
         } else if (layer == SceneConfig.MID) {
             zoom += 0.003f * f.breath + 0.03f * f.swipe + 0.02f * f.wake;
@@ -366,17 +390,20 @@ final class GlRenderer implements SceneRenderer {
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, s.sway != 0 ? s.sway : flatTexture);
         GLES30.glActiveTexture(GLES30.GL_TEXTURE3);
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, s.swing != 0 ? s.swing : flatTexture);
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE5);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, s.emissive != 0 ? s.emissive : blackTexture);
         GLES30.glUniformMatrix4fv(uViewProj, 1, false, viewProjection, 0);
         GLES30.glUniform1f(uDistance, distance);
         GLES30.glUniform1f(uTime, f.t);
         GLES30.glUniform1f(uSway, layer == SceneConfig.FG && s.sway != 0 ? SWAY_AMP * f.swayScale : 0f);
         GLES30.glUniform1f(uHasSwing, s.swing != 0 ? 1f : 0f);
+        GLES30.glUniform1f(uSpin, 0f);
         GLES30.glUniform2f(uTexel, s.texel[layer][0], s.texel[layer][1]);
         GLES30.glUniform2f(uResolution, width, height);
     }
 
     private void drawLayer(GpuScene s, int layer, FrameState f, float distance, float screenAspect,
-                           boolean effects, float travel) {
+                           boolean effects, float travel, boolean additive) {
         SceneConfig c = s.config;
         GLES30.glUseProgram(layerProgram);
         GLES30.glBindVertexArray(meshVao);
@@ -387,17 +414,23 @@ final class GlRenderer implements SceneRenderer {
         boolean hasDepth = s.depth[layer] != 0;
         GLES30.glUniform1f(uZ, c.z[layer] * f.depthScale);
         GLES30.glUniform1f(uRelief, f.relief && hasDepth ? c.relief[layer] * f.depthScale : 0f);
+        if (layer == SceneConfig.MID && c.midSpin != 0f && !f.reducedMotion) {
+            GLES30.glUniform1f(uSpin, (float) Math.toRadians(c.midSpin * f.t));
+        }
         GLES30.glUniform2f(uOffset, 0f, 0f);
         GLES30.glUniform1f(uShadow, 0f);
         GLES30.glUniform2f(uDepthTexel, s.depthTexel[layer][0], s.depthTexel[layer][1]);
         GLES30.glUniform3f(uLight, -0.45f - f.px * 0.5f, 0.6f + f.py * 0.4f, 0.75f);
-        GLES30.glUniform1f(uLightStrength, effects && hasDepth ? c.lightStrength : 0f);
+        GLES30.glUniform1f(uLightStrength, effects && hasDepth && !additive ? c.lightStrength : 0f);
         setColor(uRimColor, c.lightColor);
-        GLES30.glUniform1f(uRimStrength, effects && layer != SceneConfig.BG ? c.rimStrength : 0f);
+        GLES30.glUniform1f(uRimStrength, effects && layer == SceneConfig.FG ? c.rimStrength : 0f);
+        float pulse = f.reducedMotion ? 0.8f : (0.78f + 0.22f * (float) Math.sin(f.t * c.pulseSpeed * 2.0));
+        GLES30.glUniform1f(uEmissiveStrength, effects && layer == SceneConfig.FG && s.emissive != 0 ? c.emissive : 0f);
+        GLES30.glUniform1f(uPulse, pulse);
         setColor(uFogColor, c.fogColor);
         float haze = layer == SceneConfig.BG ? 1f : layer == SceneConfig.MID ? 0.45f : 0f;
-        GLES30.glUniform1f(uFog, f.cinematic ? c.fog * haze : 0f);
-        GLES30.glUniform1f(uVignette, f.cinematic ? c.vignette : 0f);
+        GLES30.glUniform1f(uFog, f.cinematic && !additive ? c.fog * haze : 0f);
+        GLES30.glUniform1f(uVignette, f.cinematic && !additive ? c.vignette : 0f);
         // A slight mip bias on the far plane reads as depth of field.
         GLES30.glUniform1f(uBlur, effects && layer == SceneConfig.BG && c.fog > 0f ? 0.6f : 0f);
         GLES30.glDrawElements(GLES30.GL_TRIANGLES, indexCount, GLES30.GL_UNSIGNED_SHORT, 0);
@@ -422,6 +455,7 @@ final class GlRenderer implements SceneRenderer {
         GLES30.glUniform1f(uRelief, 0f);
         GLES30.glUniform2f(uOffset, 0.045f * gap, -0.06f * gap);
         GLES30.glUniform1f(uShadow, c.shadow);
+        GLES30.glUniform1f(uEmissiveStrength, 0f);
         GLES30.glDrawElements(GLES30.GL_TRIANGLES, indexCount, GLES30.GL_UNSIGNED_SHORT, 0);
     }
 

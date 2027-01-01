@@ -376,7 +376,16 @@ final class RenderController {
         boolean lock = wanted.equals("lock");
         String chosen = prefs.getString(lock ? LiveService.PREF_LOCK_SCENE : LiveService.PREF_HOME_SCENE, null);
         if (chosen == null && lock) chosen = prefs.getString(LiveService.PREF_HOME_SCENE, null);
-        if (chosen != null && !chosen.isEmpty() && !"default".equals(chosen)) {
+        if (LiveService.BUILTIN_ANIME.equals(chosen)) {
+            AssetManager assets = context.getAssets();
+            try {
+                String[] have = assets.list("anime");
+                if (have != null && have.length > 0) {
+                    return new LiveService.AssetBundleSource(assets, "anime");
+                }
+            } catch (IOException ignored) {}
+        }
+        if (chosen != null && !chosen.isEmpty() && !"default".equals(chosen) && !LiveService.BUILTIN_ANIME.equals(chosen)) {
             File scenesDir = context.getExternalFilesDir("scenes");
             if (scenesDir != null) {
                 File dir = new File(scenesDir, chosen);

@@ -42,7 +42,7 @@ final class CanvasRenderer implements SceneRenderer {
     private static final int MESH_W = 20, MESH_H = 44;
 
     private static final class Art {
-        Bitmap bg, mid, fg;
+        Bitmap bg, mid, fg, fx;
         float[] sway, swingQxx, swingQxy, swingLag;
         int swayW, swayH;
         float[] reliefFg, reliefBg;
@@ -52,6 +52,7 @@ final class CanvasRenderer implements SceneRenderer {
             bg.recycle();
             fg.recycle();
             if (mid != null) mid.recycle();
+            if (fx != null) fx.recycle();
         }
     }
 
@@ -91,12 +92,14 @@ final class CanvasRenderer implements SceneRenderer {
         art.bg = data.layers[SceneConfig.BG];
         art.mid = data.layers[SceneConfig.MID];
         art.fg = data.layers[SceneConfig.FG];
+        art.fx = data.layers[SceneConfig.FX];
         art.tint = data.config.tint;
         art.reliefBg = reliefGrid(data.depth[SceneConfig.BG]);
         art.reliefFg = reliefGrid(data.depth[SceneConfig.FG]);
         if (data.sway != null) readSway(art, data);
         if (data.sway != null) data.sway.recycle();
         if (data.swing != null) data.swing.recycle();
+        if (data.emissive != null) data.emissive.recycle();
         scenes.put(source.identifier(), art);
     }
 
@@ -304,6 +307,18 @@ final class CanvasRenderer implements SceneRenderer {
         // 4. Front motes (in front of subject)
         if (f.motes) {
             drawMotes(canvas, px, true, rangeMult);
+        }
+
+        // 5. Optional foreground FX overlay (floating crystals / sparks in front of subject)
+        if (art.fx != null) {
+            float fxShift = 0.026f * rangeMult;
+            float fxZoom = 1f + 2f * fxShift * 1.3f + 0.03f + 0.04f * swipe;
+            float fxScale = Math.max(width / (float) art.fx.getWidth(), height / (float) art.fx.getHeight()) * fxZoom;
+            bgMatrix.reset();
+            bgMatrix.postScale(fxScale, fxScale);
+            bgMatrix.postTranslate((width - art.fx.getWidth() * fxScale) / 2f + px * fxShift * width,
+                    (height - art.fx.getHeight() * fxScale) / 2f + py * fxShift * vSpan);
+            canvas.drawBitmap(art.fx, bgMatrix, bitmapPaint);
         }
     }
 

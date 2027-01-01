@@ -29,11 +29,12 @@ final class SceneData {
         }
     }
 
-    /** Colour images indexed by SceneConfig.BG, MID and FG. MID may be null. */
-    final Bitmap[] layers = new Bitmap[3];
-    final DepthMap[] depth = new DepthMap[3];
+    /** Colour images indexed by SceneConfig.BG, MID, FG and FX. MID and FX may be null. */
+    final Bitmap[] layers = new Bitmap[SceneConfig.LAYER_COUNT];
+    final DepthMap[] depth = new DepthMap[SceneConfig.LAYER_COUNT];
     Bitmap sway;
     Bitmap swing;
+    Bitmap emissive;
     SceneConfig config;
 
     void recycle() {
@@ -43,8 +44,10 @@ final class SceneData {
         }
         if (sway != null) sway.recycle();
         if (swing != null) swing.recycle();
+        if (emissive != null) emissive.recycle();
         sway = null;
         swing = null;
+        emissive = null;
     }
 
     /**
@@ -57,19 +60,36 @@ final class SceneData {
         SceneData s = new SceneData();
         boolean ok = false;
         try {
-            s.layers[SceneConfig.BG] = decode(source, source.exists("bg.jpg") ? "bg.jpg" : "bg.png", maxSide);
-            s.layers[SceneConfig.FG] = decode(source, source.exists("fg.webp") ? "fg.webp" : "fg.png", maxSide);
+            String bgName = source.exists("bg.jpg") ? "bg.jpg" : "bg.png";
+            // Opaque JPEG background saves 50% VRAM when decoded as RGB_565.
+            s.layers[SceneConfig.BG] = decode(source, bgName, maxSide, bgName.endsWith(".jpg"));
+            s.layers[SceneConfig.FG] = decode(source, source.exists("fg.webp") ? "fg.webp" : "fg.png", maxSide, false);
             String mid = source.exists("mid.webp") ? "mid.webp" : source.exists("mid.png") ? "mid.png" : null;
             if (mid != null) {
                 try {
-                    s.layers[SceneConfig.MID] = decode(source, mid, maxSide);
+                    s.layers[SceneConfig.MID] = decode(source, mid, maxSide, false);
                 } catch (IOException e) {
                     Log.w(TAG, "midground skipped", e);
+                }
+            }
+            String fx = source.exists("fx.webp") ? "fx.webp" : source.exists("fx.png") ? "fx.png" : null;
+            if (fx != null) {
+                try {
+                    s.layers[SceneConfig.FX] = decode(source, fx, maxSide, false);
+                } catch (IOException e) {
+                    Log.w(TAG, "fx overlay skipped", e);
                 }
             }
             s.config = SceneConfig.parse(source.exists("meta.json") ? readText(source, "meta.json") : null);
             s.loadDepth(source);
             s.loadSway(source);
+            if (source.exists("emissive.png")) {
+                try {
+                    s.emissive = decode(source, "emissive.png", MAX_MAP_SIDE, false);
+                } catch (IOException e) {
+                    Log.w(TAG, "emissive map skipped", e);
+                }
+            }
             ok = true;
             return s;
         } finally {
@@ -81,7 +101,7 @@ final class SceneData {
         // Version 1 bundles: relief.png holds foreground depth in red and background depth in green.
         if (source.exists("relief.png")) {
             try {
-                Bitmap relief = decode(source, "relief.png", MAX_MAP_SIDE);
+                Bitmap relief = decode(source, "relief.png", MAX_MAP_SIDE, false);
                 depth[SceneConfig.FG] = channel(relief, 16);
                 depth[SceneConfig.BG] = channel(relief, 8);
                 relief.recycle();
@@ -89,11 +109,11 @@ final class SceneData {
                 Log.w(TAG, "relief map skipped", e);
             }
         }
-        String[] names = {"depth_bg.png", "depth_mid.png", "depth_fg.png"};
+        String[] names = {"depth_bg.png", "depth_mid.png", "depth_fg.png", "depth_fx.png"};
         for (int i = 0; i < names.length; i++) {
             if (!source.exists(names[i])) continue;
             try {
-                Bitmap map = decode(source, names[i], MAX_MAP_SIDE);
+                Bitmap map = decode(source, names[i], MAX_MAP_SIDE, false);
                 DepthMap raw = channel(map, 16);
                 map.recycle();
                 depth[i] = smooth(smooth(raw));
@@ -106,9 +126,9 @@ final class SceneData {
     private void loadSway(LiveService.BundleSource source) {
         if (!source.exists("sway.png")) return;
         try {
-            sway = decode(source, "sway.png", MAX_MAP_SIDE);
+            sway = decode(source, "sway.png", MAX_MAP_SIDE, false);
             if (source.exists("swing.png")) {
-                swing = decode(source, "swing.png", MAX_MAP_SIDE);
+                swing = decode(source, "swing.png", MAX_MAP_SIDE, false);
                 if (swing.getWidth() != sway.getWidth() || swing.getHeight() != sway.getHeight()) {
                     swing.recycle();
                     swing = null;
@@ -150,7 +170,7 @@ final class SceneData {
         return new DepthMap(out, w, h);
     }
 
-    private static Bitmap decode(LiveService.BundleSource source, String name, int maxSide) throws IOException {
+    private static Bitmap decode(LiveService.BundleSource source, String name, int maxSide, boolean preferRgb565) throws IOException {
         BitmapFactory.Options bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
         try (InputStream in = source.open(name)) {
@@ -160,19 +180,20 @@ final class SceneData {
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || longest > MAX_SOURCE_SIDE) {
             throw new IOException("cannot use " + name + " from " + source.identifier());
         }
+        Bitmap.Config targetConfig = preferRgb565 ? Bitmap.Config.RGB_565 : Bitmap.Config.ARGB_8888;
         BitmapFactory.Options opts = new BitmapFactory.Options();
-        opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+        opts.inPreferredConfig = targetConfig;
         opts.inSampleSize = 1;
         // Halve only while the result stays at or above the cap, then resize exactly to it.
         while (longest / (opts.inSampleSize * 2) >= maxSide) opts.inSampleSize *= 2;
         try (InputStream in = source.open(name)) {
             Bitmap bitmap = BitmapFactory.decodeStream(in, null, opts);
             if (bitmap == null) throw new IOException("cannot decode " + name);
-            if (bitmap.getConfig() != Bitmap.Config.ARGB_8888) {
-                Bitmap converted = bitmap.copy(Bitmap.Config.ARGB_8888, false);
+            if (bitmap.getConfig() != targetConfig && !(preferRgb565 && bitmap.getConfig() == Bitmap.Config.ARGB_8888)) {
+                Bitmap converted = bitmap.copy(targetConfig, false);
                 bitmap.recycle();
                 if (converted == null) throw new IOException("cannot convert " + name);
-                return converted;
+                bitmap = converted;
             }
             int side = Math.max(bitmap.getWidth(), bitmap.getHeight());
             if (side > maxSide) {

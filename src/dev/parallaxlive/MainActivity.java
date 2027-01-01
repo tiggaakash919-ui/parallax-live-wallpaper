@@ -81,8 +81,9 @@ public class MainActivity extends Activity {
     private static final long MAX_IMPORT_BYTES = 256L * 1024 * 1024;
     private static final List<String> BUNDLE_FILES = Arrays.asList(
             "bg.jpg", "bg.png", "mid.webp", "mid.png", "fg.webp", "fg.png",
-            "depth_bg.png", "depth_mid.png", "depth_fg.png",
-            "relief.png", "sway.png", "swing.png", "thumb.png", "meta.json");
+            "fx.webp", "fx.png",
+            "depth_bg.png", "depth_mid.png", "depth_fg.png", "depth_fx.png",
+            "emissive.png", "relief.png", "sway.png", "swing.png", "thumb.png", "meta.json");
 
     private SharedPreferences prefs;
     private LinearLayout scenesContainer;
@@ -787,7 +788,14 @@ public class MainActivity extends Activity {
         scenesContainer.removeAllViews();
 
         List<SceneItem> items = new ArrayList<>();
-        items.add(new SceneItem("default", "Built-in Sample", "Bundled demo scene", null, true, Long.MAX_VALUE));
+        items.add(new SceneItem("default", "Built-in Sample", "Twilight Crystal · 3 Layers · 3D Relief", null, true, Long.MAX_VALUE));
+        try {
+            String[] animeFiles = getAssets().list("anime");
+            if (animeFiles != null && animeFiles.length > 0) {
+                items.add(new SceneItem(LiveService.BUILTIN_ANIME, "Crimson Energy Warrior",
+                        "Built-in · 4 Layers · FX & Glow", null, true, Long.MAX_VALUE - 1));
+            }
+        } catch (IOException ignored) {}
 
         File scenesDir = getExternalFilesDir("scenes");
         if (scenesDir != null && scenesDir.isDirectory()) {
@@ -904,16 +912,30 @@ public class MainActivity extends Activity {
         thumb.setBackground(makeCardBg(Color.parseColor("#27272a"), 0, 10));
 
         if (item.isDefault) {
-            int thumbRes = getResources().getIdentifier("thumb", "drawable", getPackageName());
-            if (thumbRes != 0) {
-                thumb.setImageResource(thumbRes);
-            } else {
-                try (InputStream in = getAssets().open("home/bg.jpg")) {
-                    BitmapFactory.Options opts = new BitmapFactory.Options();
-                    opts.inSampleSize = 4;
-                    Bitmap bmp = BitmapFactory.decodeStream(in, null, opts);
+            if (LiveService.BUILTIN_ANIME.equals(item.id)) {
+                try (InputStream in = getAssets().open("anime/thumb.png")) {
+                    Bitmap bmp = BitmapFactory.decodeStream(in);
                     if (bmp != null) thumb.setImageBitmap(bmp);
-                } catch (Exception ignored) {}
+                } catch (Exception ignored) {
+                    try (InputStream in = getAssets().open("anime/bg.jpg")) {
+                        BitmapFactory.Options opts = new BitmapFactory.Options();
+                        opts.inSampleSize = 4;
+                        Bitmap bmp = BitmapFactory.decodeStream(in, null, opts);
+                        if (bmp != null) thumb.setImageBitmap(bmp);
+                    } catch (Exception ignored2) {}
+                }
+            } else {
+                int thumbRes = getResources().getIdentifier("thumb", "drawable", getPackageName());
+                if (thumbRes != 0) {
+                    thumb.setImageResource(thumbRes);
+                } else {
+                    try (InputStream in = getAssets().open("home/bg.jpg")) {
+                        BitmapFactory.Options opts = new BitmapFactory.Options();
+                        opts.inSampleSize = 4;
+                        Bitmap bmp = BitmapFactory.decodeStream(in, null, opts);
+                        if (bmp != null) thumb.setImageBitmap(bmp);
+                    } catch (Exception ignored) {}
+                }
             }
         } else if (item.dir != null) {
             File thumbFile = new File(item.dir, "thumb.png");

@@ -70,10 +70,16 @@ SAME_BUNDLE=0
 [ "$HOME_BUNDLE" = "$LOCK_BUNDLE" ] && SAME_BUNDLE=1
 [ "$SAME_BUNDLE" = 1 ] || mkdir -p "$OUT/stage/assets/lock"
 
-for f in bg.jpg bg.png mid.webp mid.png fg.webp fg.png depth_bg.png depth_mid.png depth_fg.png sway.png swing.png relief.png meta.json; do
+for f in bg.jpg bg.png mid.webp mid.png fg.webp fg.png fx.webp fx.png depth_bg.png depth_mid.png depth_fg.png depth_fx.png emissive.png sway.png swing.png relief.png meta.json; do
   if [ -f "$HOME_BUNDLE/$f" ]; then cp "$HOME_BUNDLE/$f" "$OUT/stage/assets/home/$f"; fi
   if [ "$SAME_BUNDLE" = 0 ] && [ -f "$LOCK_BUNDLE/$f" ]; then cp "$LOCK_BUNDLE/$f" "$OUT/stage/assets/lock/$f"; fi
 done
+
+# Optional second built-in scene: Anime Energy Warrior (preserves Twilight Crystal in assets/home).
+if [ -f "$HERE/tools/prepare_anime_scene.py" ] && [ -d "$HERE/scenes/anime_src" ]; then
+  mkdir -p "$OUT/stage/assets/anime"
+  python3 "$HERE/tools/prepare_anime_scene.py" "$HERE/scenes/anime_src" "$OUT/stage/assets/anime"
+fi
 
 cd "$OUT/stage"
 

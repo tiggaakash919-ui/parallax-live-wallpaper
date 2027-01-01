@@ -95,6 +95,13 @@ def main() -> None:
     parser.add_argument("--depth-bg", type=Path, help="Optional depth map for the background")
     parser.add_argument("--depth-mid", type=Path, help="Optional depth map for the midground")
     parser.add_argument("--depth-fg", type=Path, help="Optional depth map for the foreground")
+    parser.add_argument("--fx", type=Path, help="Optional foreground overlay cutout (floating crystals/sparks)")
+    parser.add_argument("--depth-fx", type=Path, help="Optional depth map for the FX overlay")
+    parser.add_argument("--emissive", type=Path, help="Optional RGB emissive glow mask for the foreground")
+    parser.add_argument("--mid-blend", choices=("normal", "additive"), default="normal", help="Midground blend mode")
+    parser.add_argument("--fx-blend", choices=("normal", "additive"), default="normal", help="FX overlay blend mode")
+    parser.add_argument("--mid-spin", type=float, default=0.0, help="Optional midground slow rotation (deg/sec)")
+    parser.add_argument("--emissive-strength", type=float, default=0.0, help="Optional emissive glow strength (0..0.8)")
     parser.add_argument("--fog", type=float, default=0.12, help="Haze on far layers, 0..0.5")
     parser.add_argument("--sway", type=Path, help="Optional grayscale wind-sway weight map")
     parser.add_argument("--swing", type=Path, help="Optional RGB wind direction/lag map")
@@ -139,6 +146,13 @@ def main() -> None:
             mid = mid.resize(bg.size, Image.Resampling.LANCZOS)
     if args.depth_mid and mid is None:
         parser.error("--depth-mid needs --mid")
+    fx = None
+    if args.fx:
+        fx = Image.open(args.fx).convert("RGBA")
+        if fx.size != bg.size:
+            fx = fx.resize(bg.size, Image.Resampling.LANCZOS)
+    if args.depth_fx and fx is None:
+        parser.error("--depth-fx needs --fx")
     if not 0.0 <= args.fog <= 0.5:
         parser.error("--fog must be between 0 and 0.5")
 
@@ -146,12 +160,23 @@ def main() -> None:
     if mid is not None:
         thumb.alpha_composite(mid)
     thumb.alpha_composite(fg)
+    if fx is not None:
+        thumb.alpha_composite(fx)
     thumb = thumb.convert("RGB")
     thumb.thumbnail((360, 780), Image.Resampling.LANCZOS)
     thumb_buf = io.BytesIO()
     thumb.save(thumb_buf, "PNG")
 
-    has_relief = any((args.depth, args.depth_bg, args.depth_mid, args.depth_fg))
+    has_relief = any((args.depth, args.depth_bg, args.depth_mid, args.depth_fg, args.depth_fx))
+    scene_cfg = {"atmosphere": {"fog": args.fog}}
+    if args.mid_blend == "additive":
+        scene_cfg["midBlend"] = "additive"
+    if args.fx_blend == "additive":
+        scene_cfg["fxBlend"] = "additive"
+    if args.mid_spin:
+        scene_cfg["midSpin"] = max(-12.0, min(12.0, args.mid_spin))
+    if args.emissive and args.emissive_strength > 0.0:
+        scene_cfg["emissive"] = max(0.0, min(0.8, args.emissive_strength))
     meta = {
         "version": 2,
         "character": args.title or args.out.stem,
@@ -160,7 +185,7 @@ def main() -> None:
         "height": bg.height,
         "tint": tint,
         "relief": has_relief,
-        "scene": {"atmosphere": {"fog": args.fog}},
+        "scene": scene_cfg,
     }
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -175,11 +200,22 @@ def main() -> None:
             mid_buf = io.BytesIO()
             mid.save(mid_buf, "WEBP", quality=92, method=4)
             zf.writestr("mid.webp", mid_buf.getvalue())
+        if fx is not None:
+            fx_buf = io.BytesIO()
+            fx.save(fx_buf, "WEBP", quality=92, method=4)
+            zf.writestr("fx.webp", fx_buf.getvalue())
         for path, layer, name in ((args.depth_bg, bg, "depth_bg.png"),
                                   (args.depth_mid, mid, "depth_mid.png"),
-                                  (args.depth_fg, fg, "depth_fg.png")):
+                                  (args.depth_fg, fg, "depth_fg.png"),
+                                  (args.depth_fx, fx, "depth_fx.png")):
             if path:
                 zf.writestr(name, centred_depth(path, layer))
+        if args.emissive:
+            em = Image.open(args.emissive).convert("RGB")
+            em.thumbnail((512, 512), Image.Resampling.LANCZOS)
+            em_buf = io.BytesIO()
+            em.save(em_buf, "PNG")
+            zf.writestr("emissive.png", em_buf.getvalue())
         if args.sway:
             zf.write(args.sway, "sway.png")
         if args.swing:
